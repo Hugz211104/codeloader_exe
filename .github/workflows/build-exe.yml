@@ -1,0 +1,47 @@
+name: Build CodeLoader WWM PC EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build CodeLoaderWWM.exe
+        shell: cmd
+        run: |
+          build.bat
+          dir CodeLoaderWWM.exe
+
+      - name: Extract Version
+        shell: pwsh
+        run: |
+          $m = Select-String -Path Program.cs -Pattern 'APP_VERSION\s*=\s*"([^"]+)"'
+          $ver = if ($m) { $m.Matches[0].Groups[1].Value } else { "2.0.0" }
+          "VERSION_NAME=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodeLoaderWWM-PC-exe
+          path: CodeLoaderWWM.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: CodeLoader WWM PC v${{ env.VERSION_NAME }}
+          body: |
+            Tool PC Windows tự động nhập Giftcode Where Winds Meet (Live API + tùy chỉnh 1–6 điểm F1–F6 + F8 chạy / F9 dừng).
+            Tải trực tiếp `CodeLoaderWWM.exe` bên dưới và mở chạy ngay trên Windows 10/11 (không cần cài thêm thư viện).
+          files: CodeLoaderWWM.exe
