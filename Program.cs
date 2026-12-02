@@ -17,8 +17,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("CodeLoader WWM (PC)")]
 [assembly: AssemblyProduct("CodeLoader WWM")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.1.0")]
+[assembly: AssemblyFileVersion("2.1.1.0")]
 
 namespace CodeLoaderWWM
 {
@@ -146,6 +146,7 @@ namespace CodeLoaderWWM
         public static GraphicsPath RoundedRect(Rectangle r, int radius)
         {
             GraphicsPath path = new GraphicsPath();
+            if (r.Width <= 1 || r.Height <= 1) { path.AddRectangle(new Rectangle(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height))); return path; }
             int d = Math.Max(2, radius * 2);
             if (d > r.Width) d = r.Width;
             if (d > r.Height) d = r.Height;
@@ -181,12 +182,13 @@ namespace CodeLoaderWWM
             Radius = 12;
             FillColor = Theme.Card;
             BorderColor = Theme.Border;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 3 || Height < 3) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
             using (GraphicsPath path = Theme.RoundedRect(rect, Radius))
@@ -245,6 +247,7 @@ namespace CodeLoaderWWM
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 6 || Height < 6) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
@@ -343,8 +346,8 @@ namespace CodeLoaderWWM
             _val = Math.Max(min, Math.Min(max, initial));
             Height = 30;
             Width = 104;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
 
             SmoothButton btnMinus = new SmoothButton("-", SmoothButton.Kind.Ghost, 6) { Dock = DockStyle.Left, Width = 28, Font = new Font("Segoe UI", 11f, FontStyle.Bold) };
             SmoothButton btnPlus = new SmoothButton("+", SmoothButton.Kind.Ghost, 6) { Dock = DockStyle.Right, Width = 28, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
@@ -368,6 +371,7 @@ namespace CodeLoaderWWM
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 4 || Height < 4) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
             using (GraphicsPath path = Theme.RoundedRect(r, 8))
@@ -408,7 +412,7 @@ namespace CodeLoaderWWM
         public GlowProgressBar()
         {
             Height = 10;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
             timer = new System.Windows.Forms.Timer { Interval = 24 };
             timer.Tick += (s, e) =>
@@ -421,6 +425,7 @@ namespace CodeLoaderWWM
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 4 || Height < 4) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle track = new Rectangle(0, 0, Width - 1, Height - 1);
             using (GraphicsPath tp = Theme.RoundedRect(track, Height / 2))
@@ -472,7 +477,11 @@ namespace CodeLoaderWWM
             {
                 using (Stream st = Assembly.GetExecutingAssembly().GetManifestResourceStream("avatar.png"))
                 {
-                    if (st != null) img = Image.FromStream(st);
+                    if (st != null)
+                    {
+                        using (Image raw = Image.FromStream(st))
+                            img = new Bitmap(raw);
+                    }
                 }
             }
             catch { }
@@ -507,7 +516,7 @@ namespace CodeLoaderWWM
 
     public class MainForm : Form
     {
-        public const string APP_VERSION = "2.1.0";
+        public const string APP_VERSION = "2.1.1";
         private const string API_URL = "https://myblogs.vhug.workers.dev/api/wwm-codes";
         private const string RELEASE_API_URL = "https://api.github.com/repos/Hugz211104/codeloader_exe/releases/latest";
 
