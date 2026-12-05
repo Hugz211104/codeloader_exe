@@ -26,7 +26,7 @@ jobs:
         shell: pwsh
         run: |
           $m = Select-String -Path Program.cs -Pattern 'APP_VERSION\s*=\s*"([^"]+)"'
-          $ver = if ($m) { $m.Matches[0].Groups[1].Value } else { "2.0.0" }
+          $ver = if ($m) { $m.Matches[0].Groups[1].Value } else { "3.0.0" }
           "VERSION_NAME=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Upload EXE Artifact
@@ -42,6 +42,10 @@ jobs:
           tag_name: v${{ env.VERSION_NAME }}
           name: CodeLoader WWM PC v${{ env.VERSION_NAME }}
           body: |
-            Tool PC Windows tự động nhập Giftcode Where Winds Meet (Live API + tùy chỉnh 1–6 điểm F1–F6 + F8 chạy / F9 dừng).
+            Tool PC Windows (WPF GPU-accelerated) tự động nhập Giftcode Where Winds Meet:
+            - Live API đồng bộ code còn hạn + bộ nhớ đệm mở tức thì
+            - Tùy chỉnh 1–6 điểm (F1–F6), F8 chạy / F9 dừng, chế độ Mini-HUD nổi gọn đè game
+            - Giao diện Warm Black & Gold tương phản cao, bảng 5 cột responsive khi phóng to, lọc Sắp hết hạn & Sắp xếp
+
             Tải trực tiếp `CodeLoaderWWM.exe` bên dưới và mở chạy ngay trên Windows 10/11 (không cần cài thêm thư viện).
           files: CodeLoaderWWM.exe

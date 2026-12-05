@@ -1,9 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -14,12 +14,23 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("CodeLoader WWM (PC)")]
 [assembly: AssemblyProduct("CodeLoader WWM")]
-[assembly: AssemblyVersion("2.2.0.0")]
-[assembly: AssemblyFileVersion("2.2.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 
 namespace CodeLoaderWWM
 {
@@ -28,84 +39,6 @@ namespace CodeLoaderWWM
         public int X { get; set; }
         public int Y { get; set; }
         public bool Set { get; set; }
-    }
-
-    public class CodeEntry
-    {
-        public string Code { get; set; }
-        public DateTime? AddedAtUtc { get; set; }
-        public DateTime? ExpiresAtUtc { get; set; }
-        public List<string> Tags { get; set; }
-        public bool IsManual { get; set; }
-
-        public CodeEntry()
-        {
-            Tags = new List<string>();
-        }
-
-        public bool IsExpired(DateTime nowUtc)
-        {
-            return ExpiresAtUtc.HasValue && ExpiresAtUtc.Value <= nowUtc;
-        }
-
-        public bool IsExpiringSoon(DateTime nowUtc)
-        {
-            if (!ExpiresAtUtc.HasValue) return false;
-            TimeSpan rem = ExpiresAtUtc.Value - nowUtc;
-            return rem.TotalSeconds > 0 && rem.TotalHours <= 72.0;
-        }
-
-        public bool IsNew(DateTime nowUtc, DateTime? latestApiDateUtc)
-        {
-            if (!AddedAtUtc.HasValue) return false;
-            if ((nowUtc - AddedAtUtc.Value).TotalDays <= 4.0) return true;
-            if (latestApiDateUtc.HasValue && (latestApiDateUtc.Value - AddedAtUtc.Value).TotalDays <= 2.0) return true;
-            return false;
-        }
-
-        public string FormatExpiry(DateTime nowUtc, out int urgencyLevel)
-        {
-            // urgencyLevel: 0=permanent, 1=normal, 2=soon(<=3d), 3=urgent(<24h), 4=expired
-            if (!ExpiresAtUtc.HasValue)
-            {
-                urgencyLevel = 0;
-                return "Vĩnh viễn";
-            }
-            TimeSpan rem = ExpiresAtUtc.Value - nowUtc;
-            if (rem.TotalSeconds <= 0)
-            {
-                urgencyLevel = 4;
-                return "Hết hạn";
-            }
-            if (rem.TotalHours < 24.0)
-            {
-                urgencyLevel = 3;
-                int hrs = Math.Max(1, (int)Math.Ceiling(rem.TotalHours));
-                return string.Format("Còn {0} giờ", hrs);
-            }
-            int days = (int)Math.Ceiling(rem.TotalDays);
-            if (rem.TotalHours <= 72.0)
-            {
-                urgencyLevel = 2;
-                return string.Format("Còn {0} ngày", days);
-            }
-            urgencyLevel = 1;
-            return string.Format("Còn {0} ngày", days);
-        }
-
-        public string FormatSource()
-        {
-            if (IsManual) return "Thủ công";
-            if (Tags == null || Tags.Count == 0) return "Live API";
-            List<string> pretty = new List<string>();
-            foreach (string t in Tags)
-            {
-                string low = (t ?? "").Trim().ToLowerInvariant();
-                if (low == "long term") pretty.Add("Dài hạn");
-                else if (low.Length > 0) pretty.Add(t.Trim());
-            }
-            return pretty.Count > 0 ? string.Join(" · ", pretty.ToArray()) : "Live API";
-        }
     }
 
     public class AppConfig
@@ -136,32 +69,115 @@ namespace CodeLoaderWWM
         }
     }
 
+    public class CodeEntry
+    {
+        public string Code { get; set; }
+        public DateTime? AddedAtUtc { get; set; }
+        public DateTime? ExpiresAtUtc { get; set; }
+        public List<string> Tags { get; set; }
+        public bool IsManual { get; set; }
+
+        public CodeEntry() { Tags = new List<string>(); }
+
+        public bool IsExpired(DateTime nowUtc)
+        {
+            return ExpiresAtUtc.HasValue && ExpiresAtUtc.Value <= nowUtc;
+        }
+
+        public bool IsExpiringSoon(DateTime nowUtc)
+        {
+            if (!ExpiresAtUtc.HasValue) return false;
+            TimeSpan rem = ExpiresAtUtc.Value - nowUtc;
+            return rem.TotalSeconds > 0 && rem.TotalHours <= 72.0;
+        }
+
+        public bool IsNew(DateTime nowUtc, DateTime? latestApiUtc)
+        {
+            if (!AddedAtUtc.HasValue) return false;
+            if ((nowUtc - AddedAtUtc.Value).TotalDays <= 4.0) return true;
+            if (latestApiUtc.HasValue && (latestApiUtc.Value - AddedAtUtc.Value).TotalDays <= 2.0) return true;
+            return false;
+        }
+
+        public string FormatExpiry(DateTime nowUtc, out int urgency)
+        {
+            // 0=permanent, 1=normal, 2=soon(<=3d), 3=urgent(<24h), 4=expired
+            if (!ExpiresAtUtc.HasValue) { urgency = 0; return "Vĩnh viễn"; }
+            TimeSpan rem = ExpiresAtUtc.Value - nowUtc;
+            if (rem.TotalSeconds <= 0) { urgency = 4; return "Hết hạn"; }
+            if (rem.TotalHours < 24.0)
+            {
+                urgency = 3;
+                return string.Format("Còn {0} giờ", Math.Max(1, (int)Math.Ceiling(rem.TotalHours)));
+            }
+            int days = (int)Math.Ceiling(rem.TotalDays);
+            urgency = rem.TotalHours <= 72.0 ? 2 : 1;
+            return string.Format("Còn {0} ngày", days);
+        }
+
+        public string FormatSource()
+        {
+            if (IsManual) return "Thủ công";
+            if (Tags == null || Tags.Count == 0) return "Live API";
+            List<string> pretty = new List<string>();
+            foreach (string t in Tags)
+            {
+                string low = (t ?? "").Trim().ToLowerInvariant();
+                if (low == "long term") pretty.Add("Dài hạn");
+                else if (low.Length > 0) pretty.Add(t.Trim());
+            }
+            return pretty.Count > 0 ? string.Join(" · ", pretty.ToArray()) : "Live API";
+        }
+    }
+
+    public class CodeRowVm : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+        private void Raise(string name) { if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(name)); }
+
+        public CodeEntry Entry { get; set; }
+        public string Code { get; set; }
+        public string Source { get; set; }
+        public string AddedText { get; set; }
+        public string MetaLine { get; set; }
+        public string ExpiryText { get; set; }
+        public string StatusText { get; set; }
+        public bool IsUsed { get; set; }
+        public bool IsNew { get; set; }
+        public Visibility NewVisibility { get { return IsNew ? Visibility.Visible : Visibility.Collapsed; } }
+        public TextDecorationCollection CodeDecorations { get { return IsUsed ? TextDecorations.Strikethrough : null; } }
+
+        public Brush CodeBrush { get; set; }
+        public Brush MetaBrush { get; set; }
+        public Brush StripeBrush { get; set; }
+        public Brush ExpiryBg { get; set; }
+        public Brush ExpiryFg { get; set; }
+        public Brush ExpiryBorder { get; set; }
+        public Brush StatusBg { get; set; }
+        public Brush StatusFg { get; set; }
+        public Brush StatusBorder { get; set; }
+
+        private string _copyLabel = "Copy";
+        public string CopyLabel
+        {
+            get { return _copyLabel; }
+            set { _copyLabel = value; Raise("CopyLabel"); }
+        }
+
+        public string ToggleLabel { get { return IsUsed ? "Mở lại" : "Đã dùng"; } }
+    }
+
     internal static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X; public int Y; }
 
-        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
         [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
-
-        public const int EM_SETCUEBANNER = 0x1501;
-
-        public static void EnableDarkScrollbar(IntPtr handle)
-        {
-            try { SetWindowTheme(handle, "DarkMode_Explorer", null); } catch { }
-        }
-
-        public static void SetPlaceholder(TextBox tb, string text)
-        {
-            try { SendMessage(tb.Handle, EM_SETCUEBANNER, (IntPtr)1, text); } catch { }
-        }
 
         public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
         public const uint MOUSEEVENTF_LEFTUP = 0x0004;
@@ -176,15 +192,19 @@ namespace CodeLoaderWWM
         public const int VK_HOME = 0x24;
         public const int VK_END = 0x23;
 
-        public static void EnableDarkTitleBar(IntPtr handle)
+        public static void EnableDarkTitleBar(Window w)
         {
             try
             {
+                IntPtr handle = new WindowInteropHelper(w).Handle;
+                if (handle == IntPtr.Zero) return;
                 int one = 1;
                 DwmSetWindowAttribute(handle, 20, ref one, sizeof(int));
                 DwmSetWindowAttribute(handle, 19, ref one, sizeof(int));
-                int captionBgr = 0x00201811; // #111820 in BGR
+                int captionBgr = 0x000E1011; // #11100E in BGR
                 DwmSetWindowAttribute(handle, 35, ref captionBgr, sizeof(int));
+                int borderBgr = 0x0023272A; // #2A2723 in BGR
+                DwmSetWindowAttribute(handle, 34, ref borderBgr, sizeof(int));
             }
             catch { }
         }
@@ -210,575 +230,282 @@ namespace CodeLoaderWWM
         }
     }
 
-    internal static class Theme
+    internal static class Palette
     {
-        // High-contrast Obsidian Slate + Vibrant Emerald hierarchy
-        public static readonly Color Bg = Color.FromArgb(11, 15, 20);          // #0B0F14
-        public static readonly Color Header = Color.FromArgb(17, 24, 32);      // #111820
-        public static readonly Color Card = Color.FromArgb(22, 31, 40);        // #161F28
-        public static readonly Color CardHover = Color.FromArgb(30, 42, 54);   // #1E2A36
-        public static readonly Color Deep = Color.FromArgb(13, 19, 26);        // #0D131A
-        public static readonly Color Border = Color.FromArgb(43, 59, 76);      // #2B3B4C
-        public static readonly Color BorderHi = Color.FromArgb(66, 90, 114);   // #425A72
-
-        public static readonly Color Accent = Color.FromArgb(16, 185, 129);    // #10B981 Emerald
-        public static readonly Color AccentHi = Color.FromArgb(52, 211, 153);  // #34D399 Bright Emerald
-        public static readonly Color AccentBg = Color.FromArgb(16, 48, 38);    // Dark Emerald tint
-        public static readonly Color AccentInk = Color.FromArgb(4, 20, 14);    // Dark crisp ink on emerald
-
-        public static readonly Color Ink = Color.FromArgb(241, 245, 249);      // #F1F5F9
-        public static readonly Color Muted = Color.FromArgb(148, 163, 184);    // #94A3B8
-        public static readonly Color Dim = Color.FromArgb(100, 116, 139);      // #64748B
-
-        // Semantic status badges
-        public static readonly Color NewFg = Color.FromArgb(34, 211, 238);     // #22D3EE Cyan
-        public static readonly Color NewBg = Color.FromArgb(14, 52, 66);
-        public static readonly Color WarnFg = Color.FromArgb(251, 191, 36);    // #FBBF24 Amber
-        public static readonly Color WarnBg = Color.FromArgb(58, 40, 10);
-        public static readonly Color UrgentFg = Color.FromArgb(251, 113, 133); // #FB7185 Rose
-        public static readonly Color UrgentBg = Color.FromArgb(64, 20, 32);
-        public static readonly Color PermFg = Color.FromArgb(167, 139, 250);   // #A78BFA Violet
-        public static readonly Color PermBg = Color.FromArgb(38, 28, 66);
-        public static readonly Color TagFg = Color.FromArgb(203, 213, 225);    // #CBD5E1
-        public static readonly Color TagBg = Color.FromArgb(30, 41, 59);
-
-        public static readonly Color Danger = Color.FromArgb(248, 113, 113);   // #F87171
-        public static readonly Color DangerSolid = Color.FromArgb(220, 38, 38);// #DC2626
-        public static readonly Color DangerHi = Color.FromArgb(239, 68, 68);   // #EF4444
-        public static readonly Color DangerBg = Color.FromArgb(44, 22, 28);
-
-        public static readonly Color[] PinColors = new Color[]
+        public static SolidColorBrush B(string hex)
         {
-            Color.FromArgb(56, 189, 248),  // Cyan
-            Color.FromArgb(251, 191, 36),  // Amber
-            Color.FromArgb(52, 211, 153),  // Emerald
-            Color.FromArgb(167, 139, 250), // Violet
-            Color.FromArgb(251, 113, 133), // Rose
-            Color.FromArgb(251, 146, 60)   // Orange
+            SolidColorBrush b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            b.Freeze();
+            return b;
+        }
+
+        public static readonly Brush Ink = B("#F5F3EE");
+        public static readonly Brush Muted = B("#9E9890");
+        public static readonly Brush Dim = B("#6F6A63");
+        public static readonly Brush Accent = B("#D9B15F");
+        public static readonly Brush AccentHi = B("#E8C67A");
+        public static readonly Brush AccentSoft = B("#231D11");
+        public static readonly Brush Bg = B("#0B0A09");
+        public static readonly Brush Card = B("#151412");
+        public static readonly Brush Frag = B("#1C1A17");
+        public static readonly Brush Deep = B("#0E0D0B");
+        public static readonly Brush Border = B("#2A2723");
+        public static readonly Brush BorderHi = B("#3E3A34");
+
+        // Semantic pills (NO violet — design-taste-frontend compliant)
+        public static readonly Brush NewFg = B("#38BDF8");
+        public static readonly Brush NewBg = B("#0D2535");
+        public static readonly Brush NewBd = B("#1E6085");
+
+        public static readonly Brush WarnFg = B("#F59E0B");
+        public static readonly Brush WarnBg = B("#312109");
+        public static readonly Brush WarnBd = B("#7A5212");
+
+        public static readonly Brush UrgentFg = B("#FB7185");
+        public static readonly Brush UrgentBg = B("#3B121C");
+        public static readonly Brush UrgentBd = B("#9F2D43");
+
+        public static readonly Brush PermFg = B("#2DD4BF"); // Jade Teal (no violet!)
+        public static readonly Brush PermBg = B("#0D2B28");
+        public static readonly Brush PermBd = B("#1E6B63");
+
+        public static readonly Brush UnusedFg = B("#34D399");
+        public static readonly Brush UnusedBg = B("#0D291F");
+        public static readonly Brush UnusedBd = B("#1D6B4F");
+
+        public static readonly Brush UsedBg = B("#1B1A18");
+        public static readonly Brush UsedBd = B("#2D2A26");
+        public static readonly Brush Transparent = Brushes.Transparent;
+
+        public static readonly Brush[] PinBrushes = new Brush[]
+        {
+            B("#38BDF8"), // Sky
+            B("#D9B15F"), // Wuxia Gold
+            B("#34D399"), // Emerald
+            B("#FB923C"), // Warm Orange
+            B("#FB7185"), // Coral Rose
+            B("#2DD4BF")  // Jade Teal
         };
-
-        public static GraphicsPath RoundedRect(Rectangle r, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            if (r.Width <= 1 || r.Height <= 1)
-            {
-                path.AddRectangle(new Rectangle(r.X, r.Y, Math.Max(1, r.Width), Math.Max(1, r.Height)));
-                return path;
-            }
-            int d = Math.Max(2, radius * 2);
-            if (d > r.Width) d = r.Width;
-            if (d > r.Height) d = r.Height;
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        public static void DrawPill(Graphics g, Rectangle rect, string text, Font font, Color bg, Color fg, Color border)
-        {
-            if (rect.Width <= 4 || rect.Height <= 4) return;
-            using (GraphicsPath gp = RoundedRect(rect, rect.Height / 2))
-            using (SolidBrush br = new SolidBrush(bg))
-            using (Pen pen = new Pen(border, 1f))
-            {
-                g.FillPath(br, gp);
-                g.DrawPath(pen, gp);
-            }
-            TextRenderer.DrawText(g, text, font, rect, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-        }
-
-        public static Color Lerp(Color a, Color b, float t)
-        {
-            if (t < 0f) t = 0f;
-            if (t > 1f) t = 1f;
-            return Color.FromArgb(
-                (int)(a.A + (b.A - a.A) * t),
-                (int)(a.R + (b.R - a.R) * t),
-                (int)(a.G + (b.G - a.G) * t),
-                (int)(a.B + (b.B - a.B) * t)
-            );
-        }
     }
 
-    internal class RoundedPanel : Panel
+    public class MiniHudWindow : Window
     {
-        public int Radius { get; set; }
-        public Color FillColor { get; set; }
-        public Color BorderColor { get; set; }
+        private readonly MainWindow owner;
+        private readonly Ellipse dot;
+        private readonly TextBlock txtStatus;
+        private readonly TextBlock txtMeta;
+        private readonly Button btnStart;
+        private readonly Button btnStop;
 
-        public RoundedPanel()
+        public MiniHudWindow(MainWindow ownerWin)
         {
-            Radius = 12;
-            FillColor = Theme.Card;
-            BorderColor = Theme.Border;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-        }
+            owner = ownerWin;
+            Title = "CodeLoader HUD";
+            Width = 420;
+            Height = 58;
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
+            Topmost = true;
+            ShowInTaskbar = false;
+            ResizeMode = ResizeMode.NoResize;
+            Left = Math.Max(20, SystemParameters.WorkArea.Right - 444);
+            Top = 24;
 
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (Width < 3 || Height < 3) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = Theme.RoundedRect(rect, Radius))
-            using (SolidBrush br = new SolidBrush(FillColor))
-            using (Pen pen = new Pen(BorderColor, 1f))
+            Border root = new Border
             {
-                e.Graphics.FillPath(br, path);
-                e.Graphics.DrawPath(pen, path);
-            }
-        }
-    }
-
-    internal class SmoothButton : Control
-    {
-        public enum Kind { Primary, Secondary, Danger, Ghost, AccentSoft }
-
-        public Kind StyleKind { get; set; }
-        public int Radius { get; set; }
-        public bool Active { get; set; }
-
-        private float hoverT = 0f;
-        private bool isHovered = false;
-        private bool isPressed = false;
-        private readonly System.Windows.Forms.Timer animTimer;
-
-        public SmoothButton(string text, Kind kind, int radius)
-        {
-            Text = text;
-            StyleKind = kind;
-            Radius = radius;
-            Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI", 9f, kind == Kind.Primary ? FontStyle.Bold : FontStyle.Regular);
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-
-            animTimer = new System.Windows.Forms.Timer { Interval = 16 };
-            animTimer.Tick += (s, e) =>
-            {
-                float target = isHovered && Enabled ? 1f : 0f;
-                hoverT += (target - hoverT) * 0.28f;
-                if (Math.Abs(target - hoverT) < 0.02f)
-                {
-                    hoverT = target;
-                    animTimer.Stop();
-                }
-                Invalidate();
+                Background = Palette.B("#EB11100E"),
+                BorderBrush = Palette.Accent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12, 8, 10, 8),
+                Cursor = Cursors.SizeAll
             };
+            root.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
+
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            dot = new Ellipse { Width = 9, Height = 9, Fill = Palette.UnusedFg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            Grid.SetColumn(dot, 0);
+
+            StackPanel info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            txtStatus = new TextBlock { Text = "CodeLoader WWM · Sẵn sàng", Foreground = Palette.Ink, FontFamily = new FontFamily("Segoe UI"), FontWeight = FontWeights.Bold, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+            txtMeta = new TextBlock { Text = "F8 Chạy · F9 Dừng · Kéo để di chuyển", Foreground = Palette.Muted, FontFamily = new FontFamily("Consolas"), FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis };
+            info.Children.Add(txtStatus);
+            info.Children.Add(txtMeta);
+            Grid.SetColumn(info, 1);
+
+            btnStart = new Button { Content = "▶ F8", Style = (Style)Application.Current.Resources["PrimaryBtn"], Padding = new Thickness(10, 5, 10, 5), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 0) };
+            btnStart.Click += (s, e) => owner.TriggerStartFromHud();
+            Grid.SetColumn(btnStart, 2);
+
+            btnStop = new Button { Content = "⏹ F9", Style = (Style)Application.Current.Resources["DangerBtn"], Padding = new Thickness(10, 5, 10, 5), FontSize = 11.5, IsEnabled = false, Margin = new Thickness(0, 0, 6, 0) };
+            btnStop.Click += (s, e) => owner.TriggerStopFromHud();
+            Grid.SetColumn(btnStop, 3);
+
+            Button btnExpand = new Button { Content = "⤢", ToolTip = "Mở rộng cửa sổ chính", Style = (Style)Application.Current.Resources["SecondaryBtn"], Padding = new Thickness(9, 5, 9, 5), FontSize = 12 };
+            btnExpand.Click += (s, e) => owner.ExitHudMode();
+            Grid.SetColumn(btnExpand, 4);
+
+            grid.Children.Add(dot);
+            grid.Children.Add(info);
+            grid.Children.Add(btnStart);
+            grid.Children.Add(btnStop);
+            grid.Children.Add(btnExpand);
+            root.Child = grid;
+            Content = root;
         }
 
-        protected override void OnMouseEnter(EventArgs e) { isHovered = true; animTimer.Start(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { isHovered = false; isPressed = false; animTimer.Start(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { isPressed = true; Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { isPressed = false; Invalidate(); base.OnMouseUp(e); }
-        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
-        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
-
-        protected override void OnPaint(PaintEventArgs e)
+        public void SyncState(bool running, string titleText, string subText)
         {
-            if (Width < 6 || Height < 6) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-
-            Rectangle rect = new Rectangle(1, 1, Width - 3, Height - 3);
-            Color fillA, fillB, border, fg;
-
-            Kind eff = Active ? Kind.Primary : StyleKind;
-            if (!Enabled)
-            {
-                if (StyleKind == Kind.Danger)
-                {
-                    fillA = Color.FromArgb(30, 20, 24);
-                    fillB = fillA;
-                    border = Color.FromArgb(72, 42, 48);
-                    fg = Color.FromArgb(148, 96, 102);
-                }
-                else
-                {
-                    fillA = Color.FromArgb(24, 32, 40);
-                    fillB = fillA;
-                    border = Color.FromArgb(44, 56, 68);
-                    fg = Color.FromArgb(108, 122, 138);
-                }
-            }
-            else if (eff == Kind.Primary)
-            {
-                fillA = Theme.Accent;
-                fillB = Theme.AccentHi;
-                border = Theme.AccentHi;
-                fg = Theme.AccentInk;
-            }
-            else if (eff == Kind.AccentSoft)
-            {
-                fillA = Theme.AccentBg;
-                fillB = Color.FromArgb(22, 68, 52);
-                border = Theme.Accent;
-                fg = Theme.AccentHi;
-            }
-            else if (eff == Kind.Danger)
-            {
-                fillA = Theme.DangerSolid;
-                fillB = Theme.DangerHi;
-                border = Theme.Danger;
-                fg = Color.White;
-            }
-            else if (eff == Kind.Ghost)
-            {
-                fillA = Color.FromArgb(0, 30, 42, 54);
-                fillB = Theme.CardHover;
-                border = Theme.Lerp(Color.FromArgb(0, 52, 68, 84), Theme.BorderHi, hoverT);
-                fg = Theme.Lerp(Theme.Muted, Theme.Ink, hoverT);
-            }
-            else
-            {
-                fillA = Color.FromArgb(26, 36, 48);
-                fillB = Color.FromArgb(36, 50, 66);
-                border = Theme.Lerp(Theme.Border, Theme.AccentHi, hoverT * 0.7f);
-                fg = Theme.Ink;
-            }
-
-            Color fill = Theme.Lerp(fillA, fillB, isPressed ? 0.35f : hoverT);
-            using (GraphicsPath path = Theme.RoundedRect(rect, Radius))
-            using (SolidBrush br = new SolidBrush(fill))
-            using (Pen pen = new Pen(border, 1f))
-            {
-                e.Graphics.FillPath(br, path);
-                e.Graphics.DrawPath(pen, path);
-            }
-
-            TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
-            TextRenderer.DrawText(e.Graphics, Text, Font, rect, fg, flags);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) animTimer.Dispose();
-            base.Dispose(disposing);
+            btnStart.IsEnabled = !running;
+            btnStop.IsEnabled = running;
+            dot.Fill = running ? Palette.AccentHi : Palette.UnusedFg;
+            txtStatus.Text = titleText;
+            txtMeta.Text = subText;
         }
     }
 
-    internal class StepperControl : UserControl
+    public class MainWindow : Window
     {
-        public event EventHandler ValueChanged;
-        public int Minimum { get; set; }
-        public int Maximum { get; set; }
-        public int Step { get; set; }
-        public string Suffix { get; set; }
-
-        private int _val;
-        public int Value
-        {
-            get { return _val; }
-            set
-            {
-                int clamped = Math.Max(Minimum, Math.Min(Maximum, value));
-                if (clamped != _val)
-                {
-                    _val = clamped;
-                    Invalidate();
-                    if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
-                }
-            }
-        }
-
-        private readonly SmoothButton btnMinus;
-        private readonly SmoothButton btnPlus;
-        private readonly Font valFont = new Font("Consolas", 9.2f, FontStyle.Bold);
-
-        public StepperControl(int min, int max, int initial, int step, string suffix)
-        {
-            Minimum = min;
-            Maximum = max;
-            Step = step;
-            Suffix = suffix;
-            _val = Math.Max(min, Math.Min(max, initial));
-            Height = 32;
-            Width = 124;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-
-            btnMinus = new SmoothButton("−", SmoothButton.Kind.Ghost, 6) { Dock = DockStyle.Left, Width = 26, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
-            btnPlus = new SmoothButton("+", SmoothButton.Kind.Ghost, 6) { Dock = DockStyle.Right, Width = 26, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
-
-            btnMinus.Click += (s, e) => Value -= Step;
-            btnPlus.Click += (s, e) => Value += Step;
-
-            Controls.Add(btnMinus);
-            Controls.Add(btnPlus);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (Width < 4 || Height < 4) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = Theme.RoundedRect(r, 8))
-            using (SolidBrush br = new SolidBrush(Theme.Deep))
-            using (Pen pen = new Pen(Theme.Border, 1f))
-            {
-                e.Graphics.FillPath(br, path);
-                e.Graphics.DrawPath(pen, path);
-            }
-            // Draw single-line value cleanly centered between the two buttons (never wraps!)
-            Rectangle textRect = new Rectangle(btnMinus.Width, 0, Math.Max(10, Width - btnMinus.Width - btnPlus.Width), Height);
-            string display = _val.ToString() + (Suffix ?? "");
-            TextRenderer.DrawText(e.Graphics, display, valFont, textRect, Theme.Ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) valFont.Dispose();
-            base.Dispose(disposing);
-        }
-    }
-
-    internal class GlowProgressBar : Control
-    {
-        private float _progress = 0f;
-        private float _shimmer = -0.3f;
-        private bool _running = false;
-        private readonly System.Windows.Forms.Timer timer;
-
-        public float Progress
-        {
-            get { return _progress; }
-            set { _progress = Math.Max(0f, Math.Min(1f, value)); Invalidate(); }
-        }
-
-        public bool Running
-        {
-            get { return _running; }
-            set
-            {
-                _running = value;
-                if (_running) timer.Start();
-                else timer.Stop();
-                Invalidate();
-            }
-        }
-
-        public GlowProgressBar()
-        {
-            Height = 10;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            timer = new System.Windows.Forms.Timer { Interval = 24 };
-            timer.Tick += (s, e) =>
-            {
-                _shimmer += 0.035f;
-                if (_shimmer > 1.3f) _shimmer = -0.3f;
-                Invalidate();
-            };
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (Width < 4 || Height < 4) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle track = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath tp = Theme.RoundedRect(track, Height / 2))
-            using (SolidBrush tb = new SolidBrush(Theme.Deep))
-            using (Pen border = new Pen(Theme.Border, 1f))
-            {
-                e.Graphics.FillPath(tb, tp);
-                int fillW = (int)Math.Round(Width * _progress);
-                if (fillW > 2)
-                {
-                    Rectangle fillRect = new Rectangle(0, 0, Math.Max(Height, fillW), Height);
-                    using (GraphicsPath fp = Theme.RoundedRect(fillRect, Height / 2))
-                    using (LinearGradientBrush gb = new LinearGradientBrush(fillRect, Theme.Accent, Theme.AccentHi, 0f))
-                    {
-                        e.Graphics.SetClip(tp);
-                        e.Graphics.FillPath(gb, fp);
-                        if (_running)
-                        {
-                            int sx = (int)(fillW * _shimmer);
-                            Rectangle sr = new Rectangle(sx - 24, 0, 48, Height);
-                            using (LinearGradientBrush sb = new LinearGradientBrush(sr, Color.FromArgb(0, 255, 255, 255), Color.FromArgb(110, 255, 255, 255), 0f))
-                            {
-                                e.Graphics.FillRectangle(sb, sr);
-                            }
-                        }
-                        e.Graphics.ResetClip();
-                    }
-                }
-                e.Graphics.DrawPath(border, tp);
-            }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) timer.Dispose();
-            base.Dispose(disposing);
-        }
-    }
-
-    internal class AvatarBadge : Control
-    {
-        private readonly Image img;
-        public AvatarBadge()
-        {
-            Size = new Size(44, 44);
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            try
-            {
-                using (Stream st = Assembly.GetExecutingAssembly().GetManifestResourceStream("avatar.png"))
-                {
-                    if (st != null)
-                    {
-                        using (Image raw = Image.FromStream(st))
-                            img = new Bitmap(raw);
-                    }
-                }
-            }
-            catch { }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (Width < 6 || Height < 6) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            Rectangle r = new Rectangle(2, 2, Width - 5, Height - 5);
-            using (GraphicsPath gp = new GraphicsPath())
-            {
-                gp.AddEllipse(r);
-                e.Graphics.SetClip(gp);
-                if (img != null) e.Graphics.DrawImage(img, r);
-                else
-                {
-                    using (SolidBrush br = new SolidBrush(Theme.Accent)) e.Graphics.FillEllipse(br, r);
-                }
-                e.Graphics.ResetClip();
-            }
-            using (Pen ring = new Pen(Theme.AccentHi, 1.8f))
-                e.Graphics.DrawEllipse(ring, r);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing && img != null) img.Dispose();
-            base.Dispose(disposing);
-        }
-    }
-
-    public class MainForm : Form
-    {
-        public const string APP_VERSION = "2.2.0";
+        public const string APP_VERSION = "3.0.0";
         private const string API_URL = "https://myblogs.vhug.workers.dev/api/wwm-codes";
         private const string RELEASE_API_URL = "https://api.github.com/repos/Hugz211104/codeloader_exe/releases/latest";
 
-        private readonly string configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
-        private readonly string cachePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "api_cache.json");
+        private readonly string configPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
+        private readonly string cachePath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "api_cache.json");
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
         private AppConfig cfg = new AppConfig();
         private List<CodeEntry> apiEntries = new List<CodeEntry>();
         private DateTime? latestApiDateUtc = null;
         private HashSet<string> usedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly ObservableCollection<CodeRowVm> visibleRows = new ObservableCollection<CodeRowVm>();
 
-        // Filter & Sort states
         private string filterMode = "all"; // all, unused, soon, used
-        private int sortMode = 0; // 0=Mới nhất, 1=Sắp hết hạn, 2=Chưa dùng trước, 3=Tên A-Z
+        private int sortMode = 0;
         private static readonly string[] SortLabels = new string[]
         {
-            "Sắp xếp: Mới nhất",
-            "Sắp xếp: Sắp hết hạn",
-            "Sắp xếp: Chưa dùng",
-            "Sắp xếp: A → Z"
+            "↕ Mới nhất",
+            "↕ Sắp hết hạn",
+            "↕ Chưa dùng",
+            "↕ Tên A → Z"
         };
 
         private CancellationTokenSource runCts;
         private bool isRunning = false;
         private int activeRunPoint = -1;
         private readonly Dictionary<int, bool> prevKeys = new Dictionary<int, bool>();
-        private System.Windows.Forms.Timer hotkeyTimer;
-        private System.Windows.Forms.Timer pulseTimer;
-        private float pulsePhase = 0f;
+        private DispatcherTimer hotkeyTimer;
+        private DispatcherTimer toastTimer;
+        private MiniHudWindow hudWin;
 
-        // Shared fonts for owner-drawn list (avoid GDI allocations per paint)
-        private readonly Font fCodeBold = new Font("Consolas", 10f, FontStyle.Bold);
-        private readonly Font fCodeStrike = new Font("Consolas", 10f, FontStyle.Strikeout);
-        private readonly Font fMeta = new Font("Segoe UI", 8.2f, FontStyle.Regular);
-        private readonly Font fBadge = new Font("Segoe UI", 7.8f, FontStyle.Bold);
-        private readonly Font fColHeader = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+        // UI references
+        private Grid rootLayout;
+        private ColumnDefinition leftColDef;
+        private Ellipse statusDot;
+        private TextBlock lblStatusPill;
+        private Button btnPin;
 
-        // Layout containers for responsive reflow
-        private TableLayoutPanel mainSplit;
-        private Panel pointsHost;
-        private FlowLayoutPanel pointsPanel;
-        private Panel listHeaderBar;
-        private bool isWideListMode = false;
-
-        // Header controls
-        private SmoothButton btnPin;
-        private Panel statusDot;
-        private Label lblStatusPill;
-
-        // Left column controls
-        private StepperControl stPointCount;
-        private StepperControl stPasteStep;
-        private StepperControl stStepDelay;
-        private StepperControl stPasteDelay;
-        private StepperControl stCycleDelay;
+        private TextBlock valPoints, valPaste, valStepDelay, valPasteDelay, valCycleDelay;
         private CheckBox chkSelectAll;
-        private SmoothButton btnStart;
-        private SmoothButton btnStop;
-        private GlowProgressBar progressBar;
-        private Label lblProgress;
+        private StackPanel pointsStack;
+        private ScrollViewer pointsScroll;
+        private Button btnStart, btnStop;
+        private TextBlock lblProgress;
+        private Border progressTrack, progressFill;
         private TextBox txtLog;
 
-        // Right column controls
-        private Label lblStatTotal;
-        private Label lblStatUnused;
-        private Label lblStatSoon;
-        private Label lblStatUsed;
-        private SmoothButton btnTabAll;
-        private SmoothButton btnTabUnused;
-        private SmoothButton btnTabSoon;
-        private SmoothButton btnTabUsed;
-        private SmoothButton btnSort;
+        private Border kpiTotalCard, kpiUnusedCard, kpiSoonCard, kpiUsedCard;
+        private TextBlock lblStatTotal, lblStatUnused, lblStatSoon, lblStatUsed;
+        private Button btnTabAll, btnTabUnused, btnTabSoon, btnTabUsed, btnSort, btnClearSearch;
         private TextBox txtSearch;
+        private TextBlock lblSearchPlaceholder;
+        private Border wideHeaderBar;
         private ListBox lstCodes;
+        private bool isWideList = false;
 
-        public MainForm()
+        private Border toastBanner;
+        private TextBlock txtToast;
+        private TranslateTransform toastY;
+
+        public MainWindow()
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+
+            Title = string.Format("CodeLoader WWM · v{0}", APP_VERSION);
+            Width = 1140;
+            Height = 750;
+            MinWidth = 1000;
+            MinHeight = 660;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Background = Palette.Bg;
+            Foreground = Palette.Ink;
+            FontFamily = new FontFamily("Segoe UI");
+            UseLayoutRounding = true;
+            SnapsToDevicePixels = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
+
             LoadConfig();
+            Topmost = cfg.TopMost;
             BuildUi();
             SetupHotkeys();
 
-            Opacity = 0.0;
-            HandleCreated += (s, e) => Native.EnableDarkTitleBar(Handle);
-            Resize += (s, e) => ApplyResponsiveLayout();
-            Shown += async (s, e) =>
+            SourceInitialized += (s, e) => Native.EnableDarkTitleBar(this);
+            SizeChanged += (s, e) => ApplyResponsiveLayout();
+            Loaded += async (s, e) =>
             {
-                Native.EnableDarkTitleBar(Handle);
                 ApplyResponsiveLayout();
-                Task syncTask = SyncApiAsync(false);
-                await FadeInAsync();
-                await syncTask;
+                PlayEntranceAnimation();
+                await SyncApiAsync(false);
                 await CheckUpdateAsync(true);
             };
-            FormClosing += (s, e) =>
+            Closing += (s, e) =>
             {
                 StopAuto();
+                if (hudWin != null) { try { hudWin.Close(); } catch { } }
                 SaveConfig();
             };
         }
 
-        private async Task FadeInAsync()
+        private void PlayEntranceAnimation()
         {
-            for (int i = 1; i <= 10; i++)
+            rootLayout.Opacity = 0;
+            TranslateTransform tt = new TranslateTransform(0, 10);
+            rootLayout.RenderTransform = tt;
+
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            rootLayout.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease });
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = ease });
+        }
+
+        private void ShowToast(string msg)
+        {
+            txtToast.Text = msg;
+            toastBanner.Visibility = Visibility.Visible;
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            toastBanner.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+            toastY.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+
+            if (toastTimer == null)
             {
-                Opacity = i / 10.0;
-                await Task.Delay(12);
+                toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2000) };
+                toastTimer.Tick += (s, e) =>
+                {
+                    toastTimer.Stop();
+                    DoubleAnimation fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
+                    fade.Completed += (s2, e2) => toastBanner.Visibility = Visibility.Collapsed;
+                    toastBanner.BeginAnimation(OpacityProperty, fade);
+                };
             }
-            Opacity = 1.0;
+            toastTimer.Stop();
+            toastTimer.Start();
         }
 
         private void LoadConfig()
@@ -787,8 +514,7 @@ namespace CodeLoaderWWM
             {
                 if (File.Exists(configPath))
                 {
-                    string raw = File.ReadAllText(configPath, Encoding.UTF8);
-                    AppConfig loaded = json.Deserialize<AppConfig>(raw);
+                    AppConfig loaded = json.Deserialize<AppConfig>(File.ReadAllText(configPath, Encoding.UTF8));
                     if (loaded != null) cfg = loaded;
                 }
             }
@@ -802,7 +528,6 @@ namespace CodeLoaderWWM
             if (cfg.ManualCodes == null) cfg.ManualCodes = new List<string>();
             usedSet = new HashSet<string>(cfg.UsedCodes, StringComparer.OrdinalIgnoreCase);
 
-            // Instant startup from local API cache if available
             try
             {
                 if (File.Exists(cachePath))
@@ -821,630 +546,982 @@ namespace CodeLoaderWWM
             catch { }
         }
 
+        private BitmapImage LoadEmbeddedAvatar()
+        {
+            try
+            {
+                using (Stream st = Assembly.GetExecutingAssembly().GetManifestResourceStream("avatar.png"))
+                {
+                    if (st == null) return null;
+                    BitmapImage bi = new BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = BitmapCacheOption.OnLoad;
+                    bi.StreamSource = st;
+                    bi.EndInit();
+                    bi.Freeze();
+                    return bi;
+                }
+            }
+            catch { return null; }
+        }
+
         private void BuildUi()
         {
-            Text = string.Format("CodeLoader WWM · v{0}", APP_VERSION);
-            Size = new Size(1120, 740);
-            MinimumSize = new Size(1020, 660);
-            StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Theme.Bg;
-            ForeColor = Theme.Ink;
-            Font = new Font("Segoe UI", 9.2f);
-            TopMost = cfg.TopMost;
+            Grid host = new Grid { Background = Palette.Bg };
+            rootLayout = new Grid();
+            rootLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rootLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-
-            // Header bar
-            Panel header = new Panel { Dock = DockStyle.Top, Height = 70, BackColor = Theme.Header, Padding = new Padding(16, 12, 16, 12) };
-            header.Paint += (s, e) =>
+            // 1. HEADER BAR
+            Border header = new Border
             {
-                using (Pen p = new Pen(Theme.Border, 1))
-                    e.Graphics.DrawLine(p, 0, header.Height - 1, header.Width, header.Height - 1);
+                Background = Palette.B("#11100E"),
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(18, 12, 18, 12)
             };
+            Grid headerGrid = new Grid();
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            AvatarBadge avatar = new AvatarBadge { Location = new Point(16, 13) };
-            Label lblTitle = new Label
+            // Left Brand Cluster
+            StackPanel brand = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Border avFrame = new Border
+            {
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(21),
+                BorderBrush = Palette.Accent,
+                BorderThickness = new Thickness(1.5),
+                Margin = new Thickness(0, 0, 12, 0),
+                ClipToBounds = true
+            };
+            BitmapImage avImg = LoadEmbeddedAvatar();
+            if (avImg != null)
+            {
+                avFrame.Background = new ImageBrush(avImg) { Stretch = Stretch.UniformToFill };
+            }
+            else
+            {
+                avFrame.Background = Palette.AccentSoft;
+            }
+            brand.Children.Add(avFrame);
+
+            StackPanel titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            StackPanel titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleLine.Children.Add(new TextBlock
             {
                 Text = "CodeLoader WWM",
-                Font = new Font("Segoe UI Semibold", 13.5f, FontStyle.Bold),
-                ForeColor = Theme.Ink,
-                AutoSize = true,
-                Location = new Point(70, 11)
-            };
-            Label lblVer = new Label
+                Foreground = Palette.Ink,
+                FontWeight = FontWeights.Bold,
+                FontSize = 16.5
+            });
+            Border verBadge = new Border
             {
-                Text = string.Format("v{0} · PC", APP_VERSION),
-                Font = new Font("Consolas", 8.5f, FontStyle.Bold),
-                ForeColor = Theme.AccentHi,
-                AutoSize = true,
-                Location = new Point(256, 17)
+                Background = Palette.AccentSoft,
+                BorderBrush = Palette.B("#5E4C27"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 1, 7, 2),
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = string.Format("v{0} · WPF", APP_VERSION),
+                    Foreground = Palette.AccentHi,
+                    FontFamily = new FontFamily("Consolas"),
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 10.5
+                }
             };
-            Label lblSub = new Label
+            titleLine.Children.Add(verBadge);
+            titleStack.Children.Add(titleLine);
+            titleStack.Children.Add(new TextBlock
             {
-                Text = "Live API Giftcode · 1–6 điểm (F1–F6) · F8 Chạy / F9 Dừng",
-                Font = new Font("Segoe UI", 8.6f),
-                ForeColor = Theme.Muted,
-                AutoSize = true,
-                Location = new Point(71, 38)
-            };
+                Text = "Live API Giftcode · 1–6 tọa độ (F1–F6) · F8 Chạy / F9 Dừng",
+                Foreground = Palette.Muted,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            brand.Children.Add(titleStack);
+            Grid.SetColumn(brand, 0);
 
-            FlowLayoutPanel rightHeader = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Right,
-                AutoSize = true,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                BackColor = Color.Transparent,
-                Padding = new Padding(0, 6, 0, 0)
-            };
+            // Right Header Controls
+            StackPanel rightBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-            RoundedPanel pillStatus = new RoundedPanel { Size = new Size(118, 34), Radius = 17, FillColor = Theme.Deep, BorderColor = Theme.Border, Margin = new Padding(0, 0, 8, 0) };
-            statusDot = new Panel { Size = new Size(8, 8), Location = new Point(12, 13), BackColor = Color.Transparent };
-            statusDot.Paint += (s, e) =>
+            Border statusPill = new Border
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                int alpha = isRunning ? (int)(135 + 120 * Math.Sin(pulsePhase)) : 255;
-                Color dotCol = isRunning ? Color.FromArgb(alpha, 52, 211, 153) : Theme.AccentHi;
-                using (SolidBrush br = new SolidBrush(dotCol))
-                    e.Graphics.FillEllipse(br, 0, 0, 7, 7);
+                Background = Palette.Deep,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(15),
+                Padding = new Thickness(12, 6, 13, 6),
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
             };
-            lblStatusPill = new Label
-            {
-                Text = "Sẵn sàng",
-                ForeColor = Theme.AccentHi,
-                Font = new Font("Segoe UI", 8.6f, FontStyle.Bold),
-                Location = new Point(26, 8),
-                AutoSize = true,
-                BackColor = Color.Transparent
-            };
-            pillStatus.Controls.Add(statusDot);
-            pillStatus.Controls.Add(lblStatusPill);
+            StackPanel stInner = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            statusDot = new Ellipse { Width = 8, Height = 8, Fill = Palette.UnusedFg, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+            lblStatusPill = new TextBlock { Text = "Sẵn sàng", Foreground = Palette.UnusedFg, FontWeight = FontWeights.SemiBold, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            stInner.Children.Add(statusDot);
+            stInner.Children.Add(lblStatusPill);
+            statusPill.Child = stInner;
+            rightBar.Children.Add(statusPill);
 
-            btnPin = new SmoothButton(cfg.TopMost ? "Ghim: Bật" : "Ghim: Tắt", SmoothButton.Kind.Secondary, 9)
-            {
-                Size = new Size(94, 34),
-                Active = cfg.TopMost,
-                Margin = new Padding(0, 0, 8, 0)
-            };
+            Button btnHud = new Button { Content = "▣ Thu gọn HUD", Style = (Style)Application.Current.Resources["SecondaryBtn"], Margin = new Thickness(0, 0, 8, 0), ToolTip = "Thu gọn thành thanh nổi nhỏ đè trên game" };
+            btnHud.Click += (s, e) => EnterHudMode();
+            rightBar.Children.Add(btnHud);
+
+            btnPin = new Button { Content = cfg.TopMost ? "Ghim: Bật" : "Ghim: Tắt", Style = (Style)Application.Current.Resources[cfg.TopMost ? "AccentSoftBtn" : "SecondaryBtn"], Margin = new Thickness(0, 0, 8, 0) };
             btnPin.Click += (s, e) =>
             {
                 cfg.TopMost = !cfg.TopMost;
-                TopMost = cfg.TopMost;
-                btnPin.Active = cfg.TopMost;
-                btnPin.Text = cfg.TopMost ? "Ghim: Bật" : "Ghim: Tắt";
+                Topmost = cfg.TopMost;
+                btnPin.Content = cfg.TopMost ? "Ghim: Bật" : "Ghim: Tắt";
+                btnPin.Style = (Style)Application.Current.Resources[cfg.TopMost ? "AccentSoftBtn" : "SecondaryBtn"];
                 SaveConfig();
+                ShowToast(cfg.TopMost ? "✓ Đã bật Ghim cửa sổ trên cùng" : "Đã tắt Ghim cửa sổ");
             };
+            rightBar.Children.Add(btnPin);
 
-            SmoothButton btnUpdate = new SmoothButton("Cập nhật", SmoothButton.Kind.Secondary, 9) { Size = new Size(94, 34), Margin = new Padding(0) };
+            Button btnUpdate = new Button { Content = "Cập nhật", Style = (Style)Application.Current.Resources["SecondaryBtn"] };
             btnUpdate.Click += async (s, e) => await CheckUpdateAsync(false);
+            rightBar.Children.Add(btnUpdate);
 
-            rightHeader.Controls.AddRange(new Control[] { pillStatus, btnPin, btnUpdate });
-            header.Controls.AddRange(new Control[] { rightHeader, avatar, lblTitle, lblVer, lblSub });
-            Controls.Add(header);
+            Grid.SetColumn(rightBar, 1);
+            headerGrid.Children.Add(brand);
+            headerGrid.Children.Add(rightBar);
+            header.Child = headerGrid;
+            Grid.SetRow(header, 0);
+            rootLayout.Children.Add(header);
 
-            pulseTimer = new System.Windows.Forms.Timer { Interval = 50 };
-            pulseTimer.Tick += (s, e) => { pulsePhase += 0.25f; statusDot.Invalidate(); };
+            // 2. MAIN TWO-COLUMN RESPONSIVE BODY
+            Grid body = new Grid { Margin = new Thickness(16, 14, 16, 16) };
+            leftColDef = new ColumnDefinition { Width = new GridLength(485) };
+            body.ColumnDefinitions.Add(leftColDef);
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            // Main 2-column responsive body
-            mainSplit = new TableLayoutPanel
+            UIElement leftPane = BuildLeftColumn();
+            Grid.SetColumn(leftPane, 0);
+            body.Children.Add(leftPane);
+
+            UIElement rightPane = BuildRightColumn();
+            Grid.SetColumn(rightPane, 2);
+            body.Children.Add(rightPane);
+
+            Grid.SetRow(body, 1);
+            rootLayout.Children.Add(body);
+            host.Children.Add(rootLayout);
+
+            // 3. FLOATING TOAST NOTIFICATION
+            toastY = new TranslateTransform(0, 14);
+            toastBanner = new Border
             {
-                Dock = DockStyle.Fill,
-                ColumnCount = 2,
-                RowCount = 1,
-                Padding = new Padding(14, 12, 14, 14),
-                BackColor = Theme.Bg
+                Background = Palette.B("#F21C1A17"),
+                BorderBrush = Palette.Accent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 9, 14, 9),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 26, 22),
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+                RenderTransform = toastY
             };
-            mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 510f));
-            mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            mainSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            Controls.Add(mainSplit);
-            mainSplit.BringToFront();
+            txtToast = new TextBlock { Foreground = Palette.Ink, FontWeight = FontWeights.SemiBold, FontSize = 12 };
+            toastBanner.Child = txtToast;
+            host.Children.Add(toastBanner);
 
-            mainSplit.Controls.Add(BuildLeftColumn(), 0, 0);
-            mainSplit.Controls.Add(BuildRightColumn(), 1, 0);
+            Content = host;
 
             RebuildPointCards();
             RefreshCodeList();
         }
 
-        private Panel BuildLeftColumn()
+        private Border MakeCard(UIElement child, Thickness pad)
         {
-            Panel col = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 12, 0), BackColor = Theme.Bg };
+            // cards.md rule: 1px hairline border + subtle 1px inner top highlight
+            Grid inner = new Grid();
+            inner.Children.Add(new Border
+            {
+                BorderBrush = Palette.B("#12FFFFFF"),
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                CornerRadius = new CornerRadius(12, 12, 0, 0),
+                IsHitTestVisible = false
+            });
+            Border padWrap = new Border { Padding = pad, Child = child };
+            inner.Children.Add(padWrap);
 
-            // 1. Config Card (responsive grid so steppers NEVER wrap or clip!)
-            RoundedPanel cfgCard = new RoundedPanel { Dock = DockStyle.Top, Height = 166, Padding = new Padding(14, 10, 14, 10) };
+            return new Border
+            {
+                Background = Palette.Card,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Child = inner
+            };
+        }
 
-            Label lblSec1 = new Label
+        private Border BuildStepper(string initialText, Action onMinus, Action onPlus, out TextBlock valueLabel)
+        {
+            Border wrap = new Border
+            {
+                Background = Palette.Deep,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Height = 34
+            };
+            Grid g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Button bM = new Button { Content = "−", Style = (Style)Application.Current.Resources["StepBtn"] };
+            bM.Click += (s, e) => onMinus();
+            Grid.SetColumn(bM, 0);
+
+            valueLabel = new TextBlock
+            {
+                Text = initialText,
+                Foreground = Palette.Ink,
+                FontFamily = new FontFamily("Consolas"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 12.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.NoWrap
+            };
+            Grid.SetColumn(valueLabel, 1);
+
+            Button bP = new Button { Content = "+", Style = (Style)Application.Current.Resources["StepBtn"] };
+            bP.Click += (s, e) => onPlus();
+            Grid.SetColumn(bP, 2);
+
+            g.Children.Add(bM);
+            g.Children.Add(valueLabel);
+            g.Children.Add(bP);
+            wrap.Child = g;
+            return wrap;
+        }
+
+        private UIElement BuildLeftColumn()
+        {
+            Grid col = new Grid();
+            col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Config card
+            col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Point cards (auto-fits cleanly!)
+            col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Action buttons + progress
+            col.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Log fills cleanly
+
+            // 1. Config Card
+            StackPanel cfgStack = new StackPanel();
+            cfgStack.Children.Add(new TextBlock
             {
                 Text = "CẤU HÌNH ĐIỂM CHẠM & TỐC ĐỘ",
-                UseMnemonic = false,
-                Dock = DockStyle.Top,
-                Height = 20,
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-                ForeColor = Theme.AccentHi,
-                BackColor = Color.Transparent
-            };
+                Foreground = Palette.AccentHi,
+                FontWeight = FontWeights.Bold,
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
 
-            // Row 1: PointCount & PasteStep
-            TableLayoutPanel row1 = new TableLayoutPanel { Dock = DockStyle.Top, Height = 40, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent, Padding = new Padding(0, 4, 0, 0) };
-            row1.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            row1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
-            row1.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            row1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
-            row1.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            // Row 1: Points & Paste Step
+            Grid r1 = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            r1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            r1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            r1.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            Label lPts = new Label { Text = "Số điểm (1–6)", ForeColor = Theme.Ink, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 7, 8, 0), BackColor = Color.Transparent };
-            stPointCount = new StepperControl(1, 6, cfg.PointCount, 1, "") { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
-            stPointCount.ValueChanged += (s, e) =>
-            {
-                cfg.PointCount = stPointCount.Value;
-                stPasteStep.Maximum = cfg.PointCount;
-                if (cfg.PasteStep > cfg.PointCount) { cfg.PasteStep = cfg.PointCount; stPasteStep.Value = cfg.PasteStep; }
-                RebuildPointCards();
-                SaveConfig();
-            };
+            StackPanel p1 = new StackPanel();
+            p1.Children.Add(new TextBlock { Text = "Số điểm chạm (1–6)", Foreground = Palette.Muted, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+            p1.Children.Add(BuildStepper(cfg.PointCount.ToString(),
+                () => UpdatePointCount(cfg.PointCount - 1),
+                () => UpdatePointCount(cfg.PointCount + 1),
+                out valPoints));
+            Grid.SetColumn(p1, 0);
 
-            Label lPaste = new Label { Text = "Điểm dán Ctrl+V", ForeColor = Theme.Ink, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 7, 8, 0), BackColor = Color.Transparent };
-            stPasteStep = new StepperControl(0, cfg.PointCount, cfg.PasteStep, 1, "") { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
-            stPasteStep.ValueChanged += (s, e) => { cfg.PasteStep = stPasteStep.Value; RebuildPointCards(); SaveConfig(); };
+            StackPanel p2 = new StackPanel();
+            p2.Children.Add(new TextBlock { Text = "Điểm tự dán Ctrl+V (0 = Tắt)", Foreground = Palette.Muted, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+            p2.Children.Add(BuildStepper(cfg.PasteStep.ToString(),
+                () => UpdatePasteStep(cfg.PasteStep - 1),
+                () => UpdatePasteStep(cfg.PasteStep + 1),
+                out valPaste));
+            Grid.SetColumn(p2, 2);
 
-            row1.Controls.Add(lPts, 0, 0);
-            row1.Controls.Add(stPointCount, 1, 0);
-            row1.Controls.Add(lPaste, 2, 0);
-            row1.Controls.Add(stPasteStep, 3, 0);
+            r1.Children.Add(p1);
+            r1.Children.Add(p2);
+            cfgStack.Children.Add(r1);
 
-            // Row 2: 3 Delay steppers in equal spacious columns (label stacked above or compact inline -> 3 equal columns with label on top is crisp & zero-wrap!)
-            TableLayoutPanel row2 = new TableLayoutPanel { Dock = DockStyle.Top, Height = 56, ColumnCount = 3, RowCount = 2, BackColor = Color.Transparent, Padding = new Padding(0, 4, 0, 0) };
-            row2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-            row2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-            row2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
-            row2.RowStyles.Add(new RowStyle(SizeType.Absolute, 18f));
-            row2.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+            // Row 2: 3 Delay Steppers in spacious equal columns (zero text wrap!)
+            Grid r2 = new Grid { Margin = new Thickness(0, 0, 0, 11) };
+            r2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            r2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            r2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            r2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            r2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            Label lD1 = new Label { Text = "Trễ giữa điểm", ForeColor = Theme.Muted, Font = new Font("Segoe UI", 8f), AutoSize = true, BackColor = Color.Transparent };
-            Label lD2 = new Label { Text = "Chờ sau dán", ForeColor = Theme.Muted, Font = new Font("Segoe UI", 8f), AutoSize = true, BackColor = Color.Transparent };
-            Label lD3 = new Label { Text = "Nghỉ mỗi mã", ForeColor = Theme.Muted, Font = new Font("Segoe UI", 8f), AutoSize = true, BackColor = Color.Transparent };
+            StackPanel d1 = new StackPanel();
+            d1.Children.Add(new TextBlock { Text = "Trễ giữa điểm", Foreground = Palette.Muted, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+            d1.Children.Add(BuildStepper(cfg.DelayBetweenPoints + "ms",
+                () => { cfg.DelayBetweenPoints = Math.Max(100, cfg.DelayBetweenPoints - 50); valStepDelay.Text = cfg.DelayBetweenPoints + "ms"; SaveConfig(); },
+                () => { cfg.DelayBetweenPoints = Math.Min(5000, cfg.DelayBetweenPoints + 50); valStepDelay.Text = cfg.DelayBetweenPoints + "ms"; SaveConfig(); },
+                out valStepDelay));
+            Grid.SetColumn(d1, 0);
 
-            stStepDelay = new StepperControl(100, 5000, cfg.DelayBetweenPoints, 50, "ms") { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 8, 0) };
-            stStepDelay.ValueChanged += (s, e) => { cfg.DelayBetweenPoints = stStepDelay.Value; SaveConfig(); };
+            StackPanel d2 = new StackPanel();
+            d2.Children.Add(new TextBlock { Text = "Chờ sau dán", Foreground = Palette.Muted, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+            d2.Children.Add(BuildStepper(cfg.DelayAfterPaste + "ms",
+                () => { cfg.DelayAfterPaste = Math.Max(100, cfg.DelayAfterPaste - 50); valPasteDelay.Text = cfg.DelayAfterPaste + "ms"; SaveConfig(); },
+                () => { cfg.DelayAfterPaste = Math.Min(3000, cfg.DelayAfterPaste + 50); valPasteDelay.Text = cfg.DelayAfterPaste + "ms"; SaveConfig(); },
+                out valPasteDelay));
+            Grid.SetColumn(d2, 2);
 
-            stPasteDelay = new StepperControl(100, 3000, cfg.DelayAfterPaste, 50, "ms") { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 8, 0) };
-            stPasteDelay.ValueChanged += (s, e) => { cfg.DelayAfterPaste = stPasteDelay.Value; SaveConfig(); };
+            StackPanel d3 = new StackPanel();
+            d3.Children.Add(new TextBlock { Text = "Nghỉ mỗi mã", Foreground = Palette.Muted, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+            d3.Children.Add(BuildStepper(cfg.DelayCycle + "ms",
+                () => { cfg.DelayCycle = Math.Max(300, cfg.DelayCycle - 100); valCycleDelay.Text = cfg.DelayCycle + "ms"; SaveConfig(); },
+                () => { cfg.DelayCycle = Math.Min(10000, cfg.DelayCycle + 100); valCycleDelay.Text = cfg.DelayCycle + "ms"; SaveConfig(); },
+                out valCycleDelay));
+            Grid.SetColumn(d3, 4);
 
-            stCycleDelay = new StepperControl(300, 10000, cfg.DelayCycle, 100, "ms") { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 0) };
-            stCycleDelay.ValueChanged += (s, e) => { cfg.DelayCycle = stCycleDelay.Value; SaveConfig(); };
-
-            row2.Controls.Add(lD1, 0, 0);
-            row2.Controls.Add(lD2, 1, 0);
-            row2.Controls.Add(lD3, 2, 0);
-            row2.Controls.Add(stStepDelay, 0, 1);
-            row2.Controls.Add(stPasteDelay, 1, 1);
-            row2.Controls.Add(stCycleDelay, 2, 1);
+            r2.Children.Add(d1);
+            r2.Children.Add(d2);
+            r2.Children.Add(d3);
+            cfgStack.Children.Add(r2);
 
             chkSelectAll = new CheckBox
             {
-                Text = "Tự Ctrl+A xóa ô trước khi dán · Rê chuột trong game bấm F1–F6 lưu nhanh",
-                Checked = cfg.SelectAllBeforePaste,
-                ForeColor = Theme.Muted,
-                Font = new Font("Segoe UI", 8.3f),
-                Dock = DockStyle.Top,
-                Height = 26,
-                Padding = new Padding(0, 6, 0, 0),
-                BackColor = Color.Transparent
+                Content = "Tự Ctrl+A xóa ô trước khi dán  ·  Rê chuột trong game bấm F1–F6",
+                IsChecked = cfg.SelectAllBeforePaste,
+                Style = (Style)Application.Current.Resources["SwitchCheckBox"]
             };
-            chkSelectAll.CheckedChanged += (s, e) => { cfg.SelectAllBeforePaste = chkSelectAll.Checked; SaveConfig(); };
+            chkSelectAll.Checked += (s, e) => { cfg.SelectAllBeforePaste = true; SaveConfig(); };
+            chkSelectAll.Unchecked += (s, e) => { cfg.SelectAllBeforePaste = false; SaveConfig(); };
+            cfgStack.Children.Add(chkSelectAll);
 
-            cfgCard.Controls.Add(chkSelectAll);
-            cfgCard.Controls.Add(row2);
-            cfgCard.Controls.Add(row1);
-            cfgCard.Controls.Add(lblSec1);
+            Border cfgCard = MakeCard(cfgStack, new Thickness(14, 12, 14, 12));
+            Grid.SetRow(cfgCard, 0);
+            col.Children.Add(cfgCard);
 
-            // 2. Point Cards Host (Dock.Top with smart auto-height so NO huge empty gap on maximize!)
-            pointsHost = new Panel { Dock = DockStyle.Top, Height = 200, BackColor = Theme.Bg, Padding = new Padding(0, 10, 0, 4) };
-            pointsPanel = new FlowLayoutPanel
+            // 2. Point Cards Viewport (clean vertical stack, auto-height up to 310px so NO gap & NO scroll at 4 points)
+            pointsStack = new StackPanel();
+            pointsScroll = new ScrollViewer
             {
-                Dock = DockStyle.Fill,
-                AutoScroll = true,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
-                BackColor = Theme.Bg
+                Content = pointsStack,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = 320,
+                Margin = new Thickness(0, 10, 0, 2)
             };
-            pointsPanel.HandleCreated += (s, e) => Native.EnableDarkScrollbar(pointsPanel.Handle);
-            pointsPanel.SizeChanged += (s, e) => ResizePointCards();
-            pointsHost.Controls.Add(pointsPanel);
+            Grid.SetRow(pointsScroll, 1);
+            col.Children.Add(pointsScroll);
 
-            // 3. Action Buttons & Progress (Dock.Top right below Point Cards — always tight & connected!)
-            Panel actionBlock = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Theme.Bg, Padding = new Padding(0, 6, 0, 6) };
+            // 3. Action Buttons + Animated Progress Bar
+            StackPanel actStack = new StackPanel { Margin = new Thickness(0, 8, 0, 10) };
+            Grid btnGrid = new Grid { Height = 44 };
+            btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60, GridUnitType.Star) });
+            btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40, GridUnitType.Star) });
 
-            TableLayoutPanel btnRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 46, ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent };
-            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60f));
-            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
-            btnRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-            btnStart = new SmoothButton("▶  BẮT ĐẦU AUTO (F8)", SmoothButton.Kind.Primary, 10)
-            {
-                Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-                Margin = new Padding(0, 0, 8, 0)
-            };
+            btnStart = new Button { Content = "▶  BẮT ĐẦU AUTO (F8)", Style = (Style)Application.Current.Resources["PrimaryBtn"], FontSize = 13 };
             btnStart.Click += (s, e) => StartAuto();
+            Grid.SetColumn(btnStart, 0);
 
-            btnStop = new SmoothButton("⏹  DỪNG NGAY (F9)", SmoothButton.Kind.Danger, 10)
-            {
-                Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                Enabled = false,
-                Margin = new Padding(0)
-            };
+            btnStop = new Button { Content = "⏹  DỪNG NGAY (F9)", Style = (Style)Application.Current.Resources["DangerBtn"], FontSize = 12.5, IsEnabled = false };
             btnStop.Click += (s, e) => StopAuto();
+            Grid.SetColumn(btnStop, 2);
 
-            btnRow.Controls.Add(btnStart, 0, 0);
-            btnRow.Controls.Add(btnStop, 1, 0);
+            btnGrid.Children.Add(btnStart);
+            btnGrid.Children.Add(btnStop);
+            actStack.Children.Add(btnGrid);
 
-            lblProgress = new Label
+            lblProgress = new TextBlock
             {
                 Text = "Sẵn sàng · 0%",
-                Dock = DockStyle.Top,
-                Height = 22,
-                ForeColor = Theme.AccentHi,
-                Font = new Font("Consolas", 9f, FontStyle.Bold),
-                TextAlign = ContentAlignment.BottomLeft
+                Foreground = Palette.AccentHi,
+                FontFamily = new FontFamily("Consolas"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 11.5,
+                Margin = new Thickness(2, 10, 0, 5)
             };
+            actStack.Children.Add(lblProgress);
 
-            progressBar = new GlowProgressBar { Dock = DockStyle.Top, Height = 10 };
-            Panel pgSpacer = new Panel { Dock = DockStyle.Top, Height = 4, BackColor = Theme.Bg };
+            progressTrack = new Border
+            {
+                Height = 8,
+                CornerRadius = new CornerRadius(4),
+                Background = Palette.Deep,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                ClipToBounds = true
+            };
+            progressFill = new Border
+            {
+                Width = 0,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                CornerRadius = new CornerRadius(4),
+                Background = new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#C9A048"),
+                    (Color)ColorConverter.ConvertFromString("#F3D58D"),
+                    0)
+            };
+            progressTrack.Child = progressFill;
+            actStack.Children.Add(progressTrack);
 
-            actionBlock.Controls.Add(progressBar);
-            actionBlock.Controls.Add(pgSpacer);
-            actionBlock.Controls.Add(lblProgress);
-            actionBlock.Controls.Add(btnRow);
+            Grid.SetRow(actStack, 2);
+            col.Children.Add(actStack);
 
-            // 4. Activity Log (Dock.Fill -> cleanly uses remaining height when maximized!)
-            RoundedPanel logCard = new RoundedPanel { Dock = DockStyle.Fill, FillColor = Theme.Card, BorderColor = Theme.Border, Radius = 12, Padding = new Padding(10, 8, 10, 10) };
-            Label lblLogCap = new Label
+            // 4. Activity Log (cleanly fills remaining height on maximize!)
+            Grid logInner = new Grid();
+            logInner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            logInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            TextBlock lblLogCap = new TextBlock
             {
                 Text = "NHẬT KÝ HOẠT ĐỘNG",
-                Dock = DockStyle.Top,
-                Height = 20,
-                ForeColor = Theme.Muted,
-                Font = new Font("Segoe UI", 7.8f, FontStyle.Bold),
-                BackColor = Color.Transparent
+                Foreground = Palette.Muted,
+                FontWeight = FontWeights.Bold,
+                FontSize = 10,
+                Margin = new Thickness(0, 0, 0, 6)
             };
-            RoundedPanel logWrap = new RoundedPanel { Dock = DockStyle.Fill, FillColor = Theme.Deep, BorderColor = Theme.Border, Radius = 8, Padding = new Padding(8, 6, 8, 6) };
+            Grid.SetRow(lblLogCap, 0);
+
+            Border logBox = new Border
+            {
+                Background = Palette.Deep,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 6, 4, 6)
+            };
             txtLog = new TextBox
             {
-                Dock = DockStyle.Fill,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = Theme.Deep,
-                ForeColor = Theme.Ink,
-                BorderStyle = BorderStyle.None,
-                Font = new Font("Consolas", 8.6f)
+                IsReadOnly = true,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = Brushes.Transparent,
+                Foreground = Palette.Ink,
+                BorderThickness = new Thickness(0),
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11.5
             };
-            txtLog.HandleCreated += (s, e) => Native.EnableDarkScrollbar(txtLog.Handle);
-            logWrap.Controls.Add(txtLog);
-            logCard.Controls.Add(logWrap);
-            logCard.Controls.Add(lblLogCap);
+            logBox.Child = txtLog;
+            Grid.SetRow(logBox, 1);
 
-            // Docking order: Fill first, then Tops in reverse visual order
-            col.Controls.Add(logCard);
-            col.Controls.Add(actionBlock);
-            col.Controls.Add(pointsHost);
-            col.Controls.Add(cfgCard);
+            logInner.Children.Add(lblLogCap);
+            logInner.Children.Add(logBox);
+
+            Border logCard = MakeCard(logInner, new Thickness(12, 10, 12, 12));
+            Grid.SetRow(logCard, 3);
+            col.Children.Add(logCard);
+
             return col;
         }
 
-        private Panel BuildRightColumn()
+        private UIElement BuildRightColumn()
         {
-            RoundedPanel card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(14) };
+            Grid inner = new Grid();
+            inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4 KPI cards
+            inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Action buttons
+            inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Filter tabs
+            inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Search + Sort
+            inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Wide Table Header
+            inner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Virtualized Code List
+            inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Bottom Action Bar
 
-            // 1. 4 KPI Stat Boxes (CÒN HẠN / CHƯA DÙNG / SẮP HẾT HẠN / ĐÃ DÙNG)
-            TableLayoutPanel kpiRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 58, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent };
-            for (int c = 0; c < 4; c++) kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-            kpiRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            // 1. 4 Clickable KPI Cards
+            Grid kpiGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            for (int i = 0; i < 4; i++)
+            {
+                kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                if (i < 3) kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            }
 
-            lblStatTotal = BuildKpiBox(kpiRow, 0, "CÒN HẠN", Theme.Ink, Theme.Border);
-            lblStatUnused = BuildKpiBox(kpiRow, 1, "CHƯA DÙNG", Theme.AccentHi, Theme.Accent);
-            lblStatSoon = BuildKpiBox(kpiRow, 2, "SẮP HẾT HẠN", Theme.WarnFg, Color.FromArgb(140, 245, 158, 11));
-            lblStatUsed = BuildKpiBox(kpiRow, 3, "ĐÃ DÙNG", Theme.Muted, Theme.Border);
+            kpiTotalCard = BuildKpiCard("CÒN HẠN", Palette.Ink, Palette.Border, () => SetFilter("all"), out lblStatTotal);
+            Grid.SetColumn(kpiTotalCard, 0);
 
-            // 2. Action Toolbar (responsive equal-proportional row, never clips)
-            TableLayoutPanel actionBar = new TableLayoutPanel { Dock = DockStyle.Top, Height = 44, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent, Padding = new Padding(0, 10, 0, 0) };
-            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
-            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23f));
-            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
-            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 21f));
-            actionBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            kpiUnusedCard = BuildKpiCard("CHƯA DÙNG", Palette.UnusedFg, Palette.UnusedBd, () => SetFilter("unused"), out lblStatUnused);
+            Grid.SetColumn(kpiUnusedCard, 2);
 
-            SmoothButton btnSync = new SmoothButton("↻ Đồng bộ API", SmoothButton.Kind.Primary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0) };
+            kpiSoonCard = BuildKpiCard("SẮP HẾT HẠN", Palette.WarnFg, Palette.WarnBd, () => SetFilter("soon"), out lblStatSoon);
+            Grid.SetColumn(kpiSoonCard, 4);
+
+            kpiUsedCard = BuildKpiCard("ĐÃ DÙNG", Palette.Muted, Palette.Border, () => SetFilter("used"), out lblStatUsed);
+            Grid.SetColumn(kpiUsedCard, 6);
+
+            kpiGrid.Children.Add(kpiTotalCard);
+            kpiGrid.Children.Add(kpiUnusedCard);
+            kpiGrid.Children.Add(kpiSoonCard);
+            kpiGrid.Children.Add(kpiUsedCard);
+            Grid.SetRow(kpiGrid, 0);
+            inner.Children.Add(kpiGrid);
+
+            // 2. Action Toolbar
+            Grid actGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32, GridUnitType.Star) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22, GridUnitType.Star) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24, GridUnitType.Star) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22, GridUnitType.Star) });
+
+            Button btnSync = new Button { Content = "Đồng bộ API", Style = (Style)Application.Current.Resources["PrimaryBtn"], Height = 34 };
             btnSync.Click += async (s, e) => await SyncApiAsync(true);
+            Grid.SetColumn(btnSync, 0);
 
-            SmoothButton btnImport = new SmoothButton("Nạp .txt", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0) };
+            Button btnImport = new Button { Content = "Nạp .txt", Style = (Style)Application.Current.Resources["SecondaryBtn"], Height = 34 };
             btnImport.Click += (s, e) => ImportTxt();
+            Grid.SetColumn(btnImport, 2);
 
-            SmoothButton btnAddManual = new SmoothButton("+ Dán tay", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0) };
+            Button btnAddManual = new Button { Content = "+ Dán tay", Style = (Style)Application.Current.Resources["SecondaryBtn"], Height = 34 };
             btnAddManual.Click += (s, e) => PromptManualCodes();
+            Grid.SetColumn(btnAddManual, 4);
 
-            SmoothButton btnReset = new SmoothButton("Đặt lại", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0) };
+            Button btnReset = new Button { Content = "Đặt lại", Style = (Style)Application.Current.Resources["SecondaryBtn"], Height = 34 };
             btnReset.Click += (s, e) =>
             {
                 usedSet.Clear();
                 SaveConfig();
                 RefreshCodeList();
                 Log("Đã đặt lại toàn bộ code về Chưa dùng.");
+                ShowToast("✓ Đã đặt lại toàn bộ mã về Chưa dùng");
             };
-            actionBar.Controls.Add(btnSync, 0, 0);
-            actionBar.Controls.Add(btnImport, 1, 0);
-            actionBar.Controls.Add(btnAddManual, 2, 0);
-            actionBar.Controls.Add(btnReset, 3, 0);
+            Grid.SetColumn(btnReset, 6);
 
-            // 3. 4 Filter Tabs (Tất cả / Chưa dùng / Sắp hết hạn / Đã dùng)
-            TableLayoutPanel tabRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 38, ColumnCount = 4, RowCount = 1, Padding = new Padding(0, 6, 0, 4), BackColor = Color.Transparent };
-            tabRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22f));
-            tabRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26f));
-            tabRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 29f));
-            tabRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23f));
-            tabRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            actGrid.Children.Add(btnSync);
+            actGrid.Children.Add(btnImport);
+            actGrid.Children.Add(btnAddManual);
+            actGrid.Children.Add(btnReset);
+            Grid.SetRow(actGrid, 1);
+            inner.Children.Add(actGrid);
 
-            btnTabAll = new SmoothButton("Tất cả", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Active = true, Margin = new Padding(0, 0, 5, 0) };
-            btnTabUnused = new SmoothButton("Chưa dùng", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0) };
-            btnTabSoon = new SmoothButton("Sắp hết hạn", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 5, 0) };
-            btnTabUsed = new SmoothButton("Đã dùng", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0) };
+            // 3. 4 Filter Tabs
+            Grid tabGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22, GridUnitType.Star) });
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26, GridUnitType.Star) });
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(29, GridUnitType.Star) });
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            tabGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(23, GridUnitType.Star) });
 
-            btnTabAll.Click += (s, e) => { filterMode = "all"; RefreshCodeList(); };
-            btnTabUnused.Click += (s, e) => { filterMode = "unused"; RefreshCodeList(); };
-            btnTabSoon.Click += (s, e) => { filterMode = "soon"; RefreshCodeList(); };
-            btnTabUsed.Click += (s, e) => { filterMode = "used"; RefreshCodeList(); };
+            btnTabAll = new Button { Content = "Tất cả", Height = 30 };
+            btnTabAll.Click += (s, e) => SetFilter("all");
+            Grid.SetColumn(btnTabAll, 0);
 
-            tabRow.Controls.Add(btnTabAll, 0, 0);
-            tabRow.Controls.Add(btnTabUnused, 1, 0);
-            tabRow.Controls.Add(btnTabSoon, 2, 0);
-            tabRow.Controls.Add(btnTabUsed, 3, 0);
+            btnTabUnused = new Button { Content = "Chưa dùng", Height = 30 };
+            btnTabUnused.Click += (s, e) => SetFilter("unused");
+            Grid.SetColumn(btnTabUnused, 2);
 
-            // 4. Search + Sort row (explicit RowStyle Percent 100% fixes clipping!)
-            TableLayoutPanel searchSortRow = new TableLayoutPanel { Dock = DockStyle.Top, Height = 42, ColumnCount = 2, RowCount = 1, Padding = new Padding(0, 4, 0, 4), BackColor = Color.Transparent };
-            searchSortRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            searchSortRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 174f));
-            searchSortRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            btnTabSoon = new Button { Content = "Sắp hết hạn", Height = 30 };
+            btnTabSoon.Click += (s, e) => SetFilter("soon");
+            Grid.SetColumn(btnTabSoon, 4);
 
-            RoundedPanel searchWrap = new RoundedPanel { Dock = DockStyle.Fill, Height = 32, FillColor = Theme.Deep, BorderColor = Theme.Border, Radius = 8, Padding = new Padding(10, 7, 10, 4), Margin = new Padding(0, 0, 8, 0) };
-            txtSearch = new TextBox
+            btnTabUsed = new Button { Content = "Đã dùng", Height = 30 };
+            btnTabUsed.Click += (s, e) => SetFilter("used");
+            Grid.SetColumn(btnTabUsed, 6);
+
+            tabGrid.Children.Add(btnTabAll);
+            tabGrid.Children.Add(btnTabUnused);
+            tabGrid.Children.Add(btnTabSoon);
+            tabGrid.Children.Add(btnTabUsed);
+            Grid.SetRow(tabGrid, 2);
+            inner.Children.Add(tabGrid);
+
+            // 4. Search Input + Clear Button + Sort Cycle Button
+            Grid searchGrid = new Grid { Margin = new Thickness(0, 0, 0, 8), Height = 34 };
+            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(148) });
+
+            Border searchWrap = new Border
             {
-                Dock = DockStyle.Fill,
-                BackColor = Theme.Deep,
-                ForeColor = Theme.Ink,
-                BorderStyle = BorderStyle.None,
-                Font = new Font("Segoe UI", 9.3f)
+                Background = Palette.Deep,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 0, 6, 0)
             };
-            Label lblSearchPh = new Label
+            Grid sg = new Grid();
+            sg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            sg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            lblSearchPlaceholder = new TextBlock
             {
                 Text = "Tìm mã code hoặc nguồn (hutuo, dài hạn)...",
-                ForeColor = Theme.Dim,
-                BackColor = Theme.Deep,
-                Font = new Font("Segoe UI", 9f),
-                AutoSize = true,
-                Location = new Point(10, 8),
-                Cursor = Cursors.IBeam
+                Foreground = Palette.Dim,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
             };
-            lblSearchPh.Click += (s, e) => txtSearch.Focus();
-            txtSearch.Enter += (s, e) => { searchWrap.BorderColor = Theme.AccentHi; searchWrap.Invalidate(); };
-            txtSearch.Leave += (s, e) => { searchWrap.BorderColor = Theme.Border; searchWrap.Invalidate(); };
-            txtSearch.TextChanged += (s, e) => { lblSearchPh.Visible = txtSearch.Text.Length == 0; RefreshCodeList(); };
-            searchWrap.Controls.Add(lblSearchPh);
-            searchWrap.Controls.Add(txtSearch);
-            lblSearchPh.BringToFront();
+            Grid.SetColumn(lblSearchPlaceholder, 0);
 
-            btnSort = new SmoothButton(SortLabels[sortMode], SmoothButton.Kind.AccentSoft, 8)
+            txtSearch = new TextBox
             {
-                Dock = DockStyle.Fill,
-                Height = 32,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                Margin = new Padding(0)
+                Background = Brushes.Transparent,
+                Foreground = Palette.Ink,
+                CaretBrush = Palette.AccentHi,
+                BorderThickness = new Thickness(0),
+                FontSize = 12.5,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            txtSearch.GotFocus += (s, e) => searchWrap.BorderBrush = Palette.Accent;
+            txtSearch.LostFocus += (s, e) => searchWrap.BorderBrush = Palette.Border;
+            txtSearch.TextChanged += (s, e) =>
+            {
+                bool has = !string.IsNullOrEmpty(txtSearch.Text);
+                lblSearchPlaceholder.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+                btnClearSearch.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+                RefreshCodeList();
+            };
+            Grid.SetColumn(txtSearch, 0);
+
+            btnClearSearch = new Button
+            {
+                Content = "✕",
+                Style = (Style)Application.Current.Resources["StepBtn"],
+                Width = 22,
+                Height = 22,
+                FontSize = 10,
+                Visibility = Visibility.Collapsed
+            };
+            btnClearSearch.Click += (s, e) => { txtSearch.Clear(); txtSearch.Focus(); };
+            Grid.SetColumn(btnClearSearch, 1);
+
+            sg.Children.Add(lblSearchPlaceholder);
+            sg.Children.Add(txtSearch);
+            sg.Children.Add(btnClearSearch);
+            searchWrap.Child = sg;
+            Grid.SetColumn(searchWrap, 0);
+
+            btnSort = new Button
+            {
+                Content = SortLabels[sortMode],
+                Style = (Style)Application.Current.Resources["AccentSoftBtn"],
+                ToolTip = "Bấm để đổi thứ tự hiển thị & thứ tự chạy Auto (F8)"
             };
             btnSort.Click += (s, e) =>
             {
                 sortMode = (sortMode + 1) % SortLabels.Length;
-                btnSort.Text = SortLabels[sortMode];
+                btnSort.Content = SortLabels[sortMode];
                 RefreshCodeList();
             };
+            Grid.SetColumn(btnSort, 2);
 
-            searchSortRow.Controls.Add(searchWrap, 0, 0);
-            searchSortRow.Controls.Add(btnSort, 1, 0);
+            searchGrid.Children.Add(searchWrap);
+            searchGrid.Children.Add(btnSort);
+            Grid.SetRow(searchGrid, 3);
+            inner.Children.Add(searchGrid);
 
-            Label lblHint = new Label
+            // 5. Sticky 5-Column Header Bar (visible automatically in Wide / Maximized mode!)
+            wideHeaderBar = BuildWideHeaderBar();
+            wideHeaderBar.Visibility = Visibility.Collapsed;
+            Grid.SetRow(wideHeaderBar, 4);
+            inner.Children.Add(wideHeaderBar);
+
+            // 6. Virtualized Responsive Code List
+            Border listFrame = new Border
             {
-                Text = "Nhấp đúp dòng để Copy nhanh · bấm nút Sắp xếp để đổi thứ tự hiển thị & chạy Auto:",
-                UseMnemonic = false,
-                Dock = DockStyle.Top,
-                Height = 19,
-                ForeColor = Theme.Muted,
-                Font = new Font("Segoe UI", 8f),
-                BackColor = Color.Transparent
+                Background = Palette.Deep,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(5, 5, 3, 5)
             };
-
-            // 5. Responsive Code List with adaptive Column Header Bar
-            RoundedPanel listWrap = new RoundedPanel { Dock = DockStyle.Fill, FillColor = Theme.Deep, BorderColor = Theme.Border, Radius = 10, Padding = new Padding(4, 4, 4, 4) };
-
-            listHeaderBar = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Color.FromArgb(18, 26, 35), Visible = false };
-            listHeaderBar.Paint += PaintListHeader;
-
             lstCodes = new ListBox
             {
-                Dock = DockStyle.Fill,
-                BackColor = Theme.Deep,
-                ForeColor = Theme.Ink,
-                BorderStyle = BorderStyle.None,
-                Font = fCodeBold,
-                DrawMode = DrawMode.OwnerDrawFixed,
-                ItemHeight = 54,
-                IntegralHeight = false
+                ItemsSource = visibleRows,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                ItemContainerStyle = (Style)Application.Current.Resources["CodeListItemStyle"],
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
-            lstCodes.HandleCreated += (s, e) => Native.EnableDarkScrollbar(lstCodes.Handle);
-            lstCodes.DrawItem += DrawCodeItem;
-            lstCodes.DoubleClick += (s, e) => CopySelectedCode();
-            lstCodes.SizeChanged += (s, e) => UpdateListResponsiveMode();
+            ScrollViewer.SetHorizontalScrollBarVisibility(lstCodes, ScrollBarVisibility.Disabled);
+            ScrollViewer.SetCanContentScroll(lstCodes, true);
+            VirtualizingPanel.SetIsVirtualizing(lstCodes, true);
+            VirtualizingPanel.SetVirtualizationMode(lstCodes, VirtualizationMode.Recycling);
+            lstCodes.MouseDoubleClick += (s, e) => CopySelectedCode();
+            lstCodes.SizeChanged += (s, e) => UpdateListResponsiveTemplate();
+            listFrame.Child = lstCodes;
+            Grid.SetRow(listFrame, 5);
+            inner.Children.Add(listFrame);
 
-            listWrap.Controls.Add(lstCodes);
-            listWrap.Controls.Add(listHeaderBar);
+            // 7. Bottom Footer Bar (always crisp & unclipped at every window size)
+            Grid footGrid = new Grid { Margin = new Thickness(0, 10, 0, 0), Height = 36 };
+            footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36, GridUnitType.Star) });
+            footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40, GridUnitType.Star) });
+            footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            footGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24, GridUnitType.Star) });
 
-            // 6. Bottom action bar (TableLayoutPanel with RowStyle Percent 100% -> NEVER clips!)
-            TableLayoutPanel listFoot = new TableLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 48,
-                ColumnCount = 3,
-                RowCount = 1,
-                BackColor = Color.Transparent,
-                Padding = new Padding(0, 10, 0, 2)
-            };
-            listFoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35f));
-            listFoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 41f));
-            listFoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
-            listFoot.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-            SmoothButton btnCopySel = new SmoothButton("Copy mã chọn", SmoothButton.Kind.Primary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0) };
+            Button btnCopySel = new Button { Content = "Copy mã chọn", Style = (Style)Application.Current.Resources["PrimaryBtn"] };
             btnCopySel.Click += (s, e) => CopySelectedCode();
+            Grid.SetColumn(btnCopySel, 0);
 
-            SmoothButton btnToggleSel = new SmoothButton("Đánh dấu / Bỏ dấu", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0) };
+            Button btnToggleSel = new Button { Content = "Đánh dấu / Bỏ dấu", Style = (Style)Application.Current.Resources["SecondaryBtn"] };
             btnToggleSel.Click += (s, e) => ToggleSelectedCode();
+            Grid.SetColumn(btnToggleSel, 2);
 
-            SmoothButton btnExport = new SmoothButton("Lưu .txt", SmoothButton.Kind.Secondary, 8) { Dock = DockStyle.Fill, Margin = new Padding(0) };
+            Button btnExport = new Button { Content = "Lưu .txt", Style = (Style)Application.Current.Resources["SecondaryBtn"] };
             btnExport.Click += (s, e) => ExportTxt();
+            Grid.SetColumn(btnExport, 4);
 
-            listFoot.Controls.Add(btnCopySel, 0, 0);
-            listFoot.Controls.Add(btnToggleSel, 1, 0);
-            listFoot.Controls.Add(btnExport, 2, 0);
+            footGrid.Children.Add(btnCopySel);
+            footGrid.Children.Add(btnToggleSel);
+            footGrid.Children.Add(btnExport);
+            Grid.SetRow(footGrid, 6);
+            inner.Children.Add(footGrid);
 
-            Panel sp = new Panel { Dock = DockStyle.Top, Height = 5, BackColor = Color.Transparent };
+            return MakeCard(inner, new Thickness(14, 12, 14, 12));
+        }
 
-            // Exact WinForms docking order: Fill first, then Bottom, then Tops in reverse visual order
-            card.Controls.Add(listWrap);
-            card.Controls.Add(sp);
-            card.Controls.Add(searchSortRow);
-            card.Controls.Add(lblHint);
-            card.Controls.Add(tabRow);
-            card.Controls.Add(actionBar);
-            card.Controls.Add(kpiRow);
-            card.Controls.Add(listFoot);
+        private Border BuildKpiCard(string caption, Brush valBrush, Brush borderBrush, Action onClick, out TextBlock numBlock)
+        {
+            Border card = new Border
+            {
+                Background = Palette.Deep,
+                BorderBrush = borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 8, 8, 7),
+                Cursor = Cursors.Hand
+            };
+            StackPanel sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            numBlock = new TextBlock
+            {
+                Text = "0",
+                Foreground = valBrush,
+                FontFamily = new FontFamily("Consolas"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 18,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            TextBlock cap = new TextBlock
+            {
+                Text = caption,
+                Foreground = Palette.Muted,
+                FontWeight = FontWeights.Bold,
+                FontSize = 9.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 1, 0, 0)
+            };
+            sp.Children.Add(numBlock);
+            sp.Children.Add(cap);
+            card.Child = sp;
+
+            card.MouseEnter += (s, e) => card.Background = Palette.Frag;
+            card.MouseLeave += (s, e) => card.Background = Palette.Deep;
+            card.MouseLeftButtonUp += (s, e) => onClick();
             return card;
         }
 
-        private Label BuildKpiBox(TableLayoutPanel parent, int col, string caption, Color valColor, Color borderCol)
+        private Border BuildWideHeaderBar()
         {
-            RoundedPanel box = new RoundedPanel
+            Border bar = new Border
             {
-                Dock = DockStyle.Fill,
-                FillColor = Theme.Deep,
-                BorderColor = borderCol,
-                Radius = 10,
-                Margin = new Padding(col == 0 ? 0 : 4, 0, col == 3 ? 0 : 4, 0)
+                Background = Palette.Frag,
+                BorderBrush = Palette.Border,
+                BorderThickness = new Thickness(1, 1, 1, 0),
+                CornerRadius = new CornerRadius(8, 8, 0, 0),
+                Padding = new Thickness(19, 6, 22, 6),
+                Margin = new Thickness(0, 0, 0, -2)
             };
-            Label lblNum = new Label
+            Grid g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(25, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(13, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(17, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(25, GridUnitType.Star) });
+
+            string[] cols = new string[] { "MÃ GIFTCODE", "PHÂN LOẠI / NGUỒN", "NGÀY THÊM", "THỜI HẠN", "TRẠNG THÁI & THAO TÁC" };
+            for (int i = 0; i < cols.Length; i++)
             {
-                Text = "0",
-                Dock = DockStyle.Top,
-                Height = 32,
-                TextAlign = ContentAlignment.BottomCenter,
-                ForeColor = valColor,
-                Font = new Font("Consolas", 14f, FontStyle.Bold),
-                BackColor = Color.Transparent
-            };
-            Label lblCap = new Label
-            {
-                Text = caption,
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.TopCenter,
-                ForeColor = Theme.Muted,
-                Font = new Font("Segoe UI", 7.3f, FontStyle.Bold),
-                BackColor = Color.Transparent
-            };
-            box.Controls.Add(lblCap);
-            box.Controls.Add(lblNum);
-            parent.Controls.Add(box, col, 0);
-            return lblNum;
+                TextBlock tb = new TextBlock
+                {
+                    Text = cols[i],
+                    Foreground = Palette.Muted,
+                    FontWeight = FontWeights.Bold,
+                    FontSize = 10,
+                    HorizontalAlignment = i == 4 ? HorizontalAlignment.Right : HorizontalAlignment.Left
+                };
+                Grid.SetColumn(tb, i);
+                g.Children.Add(tb);
+            }
+            bar.Child = g;
+            return bar;
         }
+
+        private DataTemplate CreateCompactRowTemplate()
+        {
+            string xaml =
+                "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>" +
+                "  <Grid Margin='0'>" +
+                "    <Border Width='3' HorizontalAlignment='Left' Margin='1,7,0,7' CornerRadius='1.5' Background='{Binding StripeBrush}'/>" +
+                "    <Grid Margin='11,7,10,7'>" +
+                "      <Grid.RowDefinitions><RowDefinition Height='Auto'/><RowDefinition Height='Auto'/></Grid.RowDefinitions>" +
+                "      <Grid Grid.Row='0'>" +
+                "        <Grid.ColumnDefinitions><ColumnDefinition Width='*'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>" +
+                "        <StackPanel Grid.Column='0' Orientation='Horizontal' VerticalAlignment='Center'>" +
+                "          <TextBlock Text='{Binding Code}' Foreground='{Binding CodeBrush}' TextDecorations='{Binding CodeDecorations}' FontFamily='Consolas' FontWeight='Bold' FontSize='13.5' VerticalAlignment='Center'/>" +
+                "          <Border Visibility='{Binding NewVisibility}' Background='#0D2535' BorderBrush='#1E6085' BorderThickness='1' CornerRadius='5' Padding='5,1' Margin='7,0,0,0' VerticalAlignment='Center'>" +
+                "            <TextBlock Text='MỚI' Foreground='#38BDF8' FontWeight='Bold' FontSize='9.5'/>" +
+                "          </Border>" +
+                "        </StackPanel>" +
+                "        <StackPanel Grid.Column='1' Orientation='Horizontal' VerticalAlignment='Center'>" +
+                "          <Border Background='{Binding ExpiryBg}' BorderBrush='{Binding ExpiryBorder}' BorderThickness='1' CornerRadius='10' Padding='8,2' Margin='6,0,0,0' VerticalAlignment='Center'>" +
+                "            <TextBlock Text='{Binding ExpiryText}' Foreground='{Binding ExpiryFg}' FontWeight='SemiBold' FontSize='10.5'/>" +
+                "          </Border>" +
+                "          <Border Background='{Binding StatusBg}' BorderBrush='{Binding StatusBorder}' BorderThickness='1' CornerRadius='10' Padding='8,2' Margin='6,0,0,0' VerticalAlignment='Center'>" +
+                "            <TextBlock Text='{Binding StatusText}' Foreground='{Binding StatusFg}' FontWeight='SemiBold' FontSize='10.5'/>" +
+                "          </Border>" +
+                "        </StackPanel>" +
+                "      </Grid>" +
+                "      <Grid Grid.Row='1' Margin='0,4,0,0'>" +
+                "        <Grid.ColumnDefinitions><ColumnDefinition Width='*'/><ColumnDefinition Width='Auto'/></Grid.ColumnDefinitions>" +
+                "        <TextBlock Grid.Column='0' Text='{Binding MetaLine}' Foreground='{Binding MetaBrush}' FontSize='11' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>" +
+                "        <StackPanel Grid.Column='1' Orientation='Horizontal'>" +
+                "          <Button Tag='COPY' Content='{Binding CopyLabel}' Style='{DynamicResource RowActionBtn}' Margin='6,0,0,0'/>" +
+                "          <Button Tag='TOGGLE' Content='{Binding ToggleLabel}' Style='{DynamicResource RowActionBtn}' Margin='5,0,0,0'/>" +
+                "        </StackPanel>" +
+                "      </Grid>" +
+                "    </Grid>" +
+                "  </Grid>" +
+                "</DataTemplate>";
+            return (DataTemplate)XamlReader.Parse(xaml);
+        }
+
+        private DataTemplate CreateWideRowTemplate()
+        {
+            string xaml =
+                "<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>" +
+                "  <Grid Margin='0'>" +
+                "    <Border Width='3' HorizontalAlignment='Left' Margin='1,6,0,6' CornerRadius='1.5' Background='{Binding StripeBrush}'/>" +
+                "    <Grid Margin='11,8,10,8'>" +
+                "      <Grid.ColumnDefinitions>" +
+                "        <ColumnDefinition Width='25*'/>" +
+                "        <ColumnDefinition Width='20*'/>" +
+                "        <ColumnDefinition Width='13*'/>" +
+                "        <ColumnDefinition Width='17*'/>" +
+                "        <ColumnDefinition Width='25*'/>" +
+                "      </Grid.ColumnDefinitions>" +
+                "      <TextBlock Grid.Column='0' Text='{Binding Code}' Foreground='{Binding CodeBrush}' TextDecorations='{Binding CodeDecorations}' FontFamily='Consolas' FontWeight='Bold' FontSize='13.5' VerticalAlignment='Center' TextTrimming='CharacterEllipsis' Margin='0,0,6,0'/>" +
+                "      <StackPanel Grid.Column='1' Orientation='Horizontal' VerticalAlignment='Center'>" +
+                "        <Border Visibility='{Binding NewVisibility}' Background='#0D2535' BorderBrush='#1E6085' BorderThickness='1' CornerRadius='5' Padding='5,1' Margin='0,0,5,0' VerticalAlignment='Center'>" +
+                "          <TextBlock Text='MỚI' Foreground='#38BDF8' FontWeight='Bold' FontSize='9.5'/>" +
+                "        </Border>" +
+                "        <Border Background='#1C1A17' BorderBrush='#2E2B26' BorderThickness='1' CornerRadius='5' Padding='7,2' VerticalAlignment='Center'>" +
+                "          <TextBlock Text='{Binding Source}' Foreground='{Binding MetaBrush}' FontWeight='SemiBold' FontSize='10.5'/>" +
+                "        </Border>" +
+                "      </StackPanel>" +
+                "      <TextBlock Grid.Column='2' Text='{Binding AddedText}' Foreground='{Binding MetaBrush}' FontFamily='Consolas' FontSize='11.5' VerticalAlignment='Center'/>" +
+                "      <Border Grid.Column='3' HorizontalAlignment='Left' Background='{Binding ExpiryBg}' BorderBrush='{Binding ExpiryBorder}' BorderThickness='1' CornerRadius='10' Padding='9,2' VerticalAlignment='Center'>" +
+                "        <TextBlock Text='{Binding ExpiryText}' Foreground='{Binding ExpiryFg}' FontWeight='SemiBold' FontSize='10.5'/>" +
+                "      </Border>" +
+                "      <StackPanel Grid.Column='4' Orientation='Horizontal' HorizontalAlignment='Right' VerticalAlignment='Center'>" +
+                "        <Border Background='{Binding StatusBg}' BorderBrush='{Binding StatusBorder}' BorderThickness='1' CornerRadius='10' Padding='8,2' Margin='0,0,6,0' VerticalAlignment='Center'>" +
+                "          <TextBlock Text='{Binding StatusText}' Foreground='{Binding StatusFg}' FontWeight='SemiBold' FontSize='10.5'/>" +
+                "        </Border>" +
+                "        <Button Tag='COPY' Content='{Binding CopyLabel}' Style='{DynamicResource RowActionBtn}' Margin='0,0,4,0'/>" +
+                "        <Button Tag='TOGGLE' Content='{Binding ToggleLabel}' Style='{DynamicResource RowActionBtn}'/>" +
+                "      </StackPanel>" +
+                "    </Grid>" +
+                "  </Grid>" +
+                "</DataTemplate>";
+            return (DataTemplate)XamlReader.Parse(xaml);
+        }
+
+        private DataTemplate compactTpl;
+        private DataTemplate wideTpl;
 
         private void ApplyResponsiveLayout()
         {
-            if (mainSplit == null || ClientSize.Width < 400) return;
-
-            // Keep left panel crisp & compact (490..540px), give ALL extra maximized width to the rich right-hand code table!
-            int targetLeft = Math.Max(495, Math.Min(550, (int)(ClientSize.Width * 0.44)));
-            mainSplit.ColumnStyles[0].SizeType = SizeType.Absolute;
-            mainSplit.ColumnStyles[0].Width = targetLeft;
-
-            UpdatePointsHostHeight();
-            ResizePointCards();
-            UpdateListResponsiveMode();
+            if (leftColDef == null) return;
+            // Keep left column compact & steady (475..520px), give ALL extra maximized space to the right code table!
+            double targetLeft = Math.Max(475.0, Math.Min(525.0, ActualWidth * 0.42));
+            leftColDef.Width = new GridLength(targetLeft);
+            UpdateListResponsiveTemplate();
         }
 
-        private void UpdatePointsHostHeight()
+        private void UpdateListResponsiveTemplate()
         {
-            if (pointsHost == null) return;
-            // Each point row = 48px + 7px margin = 55px; top+bottom padding = 14px + small breathing room
-            int needed = cfg.PointCount * 56 + 18;
-            int maxAllowed = Math.Max(248, ClientSize.Height - 386);
-            pointsHost.Height = Math.Min(needed, maxAllowed);
-        }
-
-        private void ResizePointCards()
-        {
-            if (pointsPanel == null) return;
-            pointsPanel.HorizontalScroll.Maximum = 0;
-            pointsPanel.HorizontalScroll.Visible = false;
-            int needsVScroll = (cfg.PointCount * 55) > pointsPanel.ClientSize.Height ? 20 : 4;
-            int w = Math.Max(360, pointsPanel.ClientSize.Width - needsVScroll - 4);
-            foreach (Control c in pointsPanel.Controls)
-                c.Width = w;
-        }
-
-        private void UpdateListResponsiveMode()
-        {
-            if (lstCodes == null || listHeaderBar == null) return;
-            bool wide = lstCodes.ClientSize.Width >= 560;
-            if (wide != isWideListMode)
+            if (lstCodes == null) return;
+            if (compactTpl == null)
             {
-                isWideListMode = wide;
-                listHeaderBar.Visible = wide;
-                lstCodes.ItemHeight = wide ? 40 : 54;
+                compactTpl = CreateCompactRowTemplate();
+                wideTpl = CreateWideRowTemplate();
+                lstCodes.AddHandler(Button.ClickEvent, new RoutedEventHandler(OnRowInlineButtonClick));
             }
-            if (wide) listHeaderBar.Invalidate();
-            lstCodes.Invalidate();
+            bool wide = lstCodes.ActualWidth >= 610.0;
+            if (lstCodes.ItemTemplate == null || wide != isWideList)
+            {
+                isWideList = wide;
+                wideHeaderBar.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+                lstCodes.ItemTemplate = wide ? wideTpl : compactTpl;
+            }
         }
 
-        private void PaintListHeader(object sender, PaintEventArgs e)
+        private async void OnRowInlineButtonClick(object sender, RoutedEventArgs e)
         {
-            int w = listHeaderBar.ClientSize.Width - 18; // account for scrollbar width
-            if (w < 300) return;
-            int cCode = (int)(w * 0.29);
-            int cSrc = (int)(w * 0.22);
-            int cAdded = (int)(w * 0.13);
-            int cExp = (int)(w * 0.20);
-            int cStatus = w - cCode - cSrc - cAdded - cExp;
+            Button btn = e.OriginalSource as Button;
+            if (btn == null || btn.Tag == null) return;
+            CodeRowVm vm = btn.DataContext as CodeRowVm;
+            if (vm == null) return;
 
-            int x = 10;
-            TextRenderer.DrawText(e.Graphics, "MÃ GIFTCODE", fColHeader, new Rectangle(x, 0, cCode, 26), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-            x += cCode;
-            TextRenderer.DrawText(e.Graphics, "PHÂN LOẠI / NGUỒN", fColHeader, new Rectangle(x, 0, cSrc, 26), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-            x += cSrc;
-            TextRenderer.DrawText(e.Graphics, "NGÀY THÊM", fColHeader, new Rectangle(x, 0, cAdded, 26), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-            x += cAdded;
-            TextRenderer.DrawText(e.Graphics, "THỜI HẠN", fColHeader, new Rectangle(x, 0, cExp, 26), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
-            x += cExp;
-            TextRenderer.DrawText(e.Graphics, "TRẠNG THÁI", fColHeader, new Rectangle(x, 0, Math.Max(40, cStatus - 6), 26), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+            string tag = btn.Tag.ToString();
+            if (tag == "COPY")
+            {
+                e.Handled = true;
+                try
+                {
+                    Clipboard.SetText(vm.Code);
+                    Log(string.Format("Đã copy vào Clipboard: {0}", vm.Code));
+                    ShowToast(string.Format("✓ Đã copy {0}", vm.Code));
+                    // motion.md rule: copy button swaps to check in place for 1.5s
+                    vm.CopyLabel = "✓";
+                    await Task.Delay(1500);
+                    vm.CopyLabel = "Copy";
+                }
+                catch { }
+            }
+            else if (tag == "TOGGLE")
+            {
+                e.Handled = true;
+                if (usedSet.Contains(vm.Code)) usedSet.Remove(vm.Code);
+                else usedSet.Add(vm.Code);
+                SaveConfig();
+                RefreshCodeList();
+            }
+        }
 
-            using (Pen sep = new Pen(Theme.Border, 1f))
-                e.Graphics.DrawLine(sep, 0, 25, listHeaderBar.Width, 25);
+        private void UpdatePointCount(int newVal)
+        {
+            int clamped = Math.Max(1, Math.Min(6, newVal));
+            if (clamped == cfg.PointCount) return;
+            cfg.PointCount = clamped;
+            if (cfg.PasteStep > cfg.PointCount)
+            {
+                cfg.PasteStep = cfg.PointCount;
+                valPaste.Text = cfg.PasteStep.ToString();
+            }
+            valPoints.Text = cfg.PointCount.ToString();
+            RebuildPointCards();
+            SaveConfig();
+        }
+
+        private void UpdatePasteStep(int newVal)
+        {
+            int clamped = Math.Max(0, Math.Min(cfg.PointCount, newVal));
+            if (clamped == cfg.PasteStep) return;
+            cfg.PasteStep = clamped;
+            valPaste.Text = cfg.PasteStep.ToString();
+            RebuildPointCards();
+            SaveConfig();
         }
 
         private void RebuildPointCards()
         {
-            pointsPanel.SuspendLayout();
-            pointsPanel.Controls.Clear();
-
-            UpdatePointsHostHeight();
-            int cardW = Math.Max(420, pointsPanel.ClientSize.Width - 6);
+            pointsStack.Children.Clear();
             for (int i = 0; i < cfg.PointCount; i++)
             {
                 int idx = i;
@@ -1452,73 +1529,95 @@ namespace CodeLoaderWWM
                 bool isPaste = stepNum == cfg.PasteStep;
                 bool isActive = idx == activeRunPoint;
                 PointCfg pt = cfg.Points[idx];
-                Color badgeCol = Theme.PinColors[idx % Theme.PinColors.Length];
+                Brush pinBrush = Palette.PinBrushes[idx % Palette.PinBrushes.Length];
 
-                RoundedPanel row = new RoundedPanel
+                Border card = new Border
                 {
-                    Width = cardW,
-                    Height = 48,
-                    Radius = 10,
-                    FillColor = isActive ? Theme.CardHover : (isPaste ? Color.FromArgb(20, 36, 40) : Theme.Card),
-                    BorderColor = isActive ? badgeCol : (isPaste ? Theme.Accent : Theme.Border),
-                    Margin = new Padding(0, 0, 0, 7)
+                    Background = isActive ? Palette.B("#252014") : (isPaste ? Palette.B("#1A1711") : Palette.Card),
+                    BorderBrush = isActive ? pinBrush : (isPaste ? Palette.Accent : Palette.Border),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 7)
                 };
 
-                Panel badge = new Panel { Size = new Size(28, 28), Location = new Point(10, 10), BackColor = Color.Transparent };
-                badge.Paint += (s, e) =>
-                {
-                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                    using (SolidBrush br = new SolidBrush(badgeCol))
-                        e.Graphics.FillEllipse(br, 1, 1, 25, 25);
-                    string txt = isPaste ? string.Format("{0}*", stepNum) : stepNum.ToString();
-                    TextRenderer.DrawText(e.Graphics, txt, fBadge, new Rectangle(0, 0, 28, 28), Theme.Bg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                };
+                Grid g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                Label lblName = new Label
+                Border badge = new Border
+                {
+                    Width = 28,
+                    Height = 28,
+                    CornerRadius = new CornerRadius(14),
+                    Background = pinBrush,
+                    Margin = new Thickness(0, 0, 10, 0),
+                    Child = new TextBlock
+                    {
+                        Text = isPaste ? string.Format("{0}*", stepNum) : stepNum.ToString(),
+                        Foreground = Palette.Bg,
+                        FontWeight = FontWeights.Bold,
+                        FontSize = 11.5,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                Grid.SetColumn(badge, 0);
+
+                TextBlock lblName = new TextBlock
                 {
                     Text = isPaste ? string.Format("Điểm {0} · Tự dán Ctrl+V (F{0})", stepNum) : string.Format("Điểm {0} · Click (F{0})", stepNum),
-                    ForeColor = isPaste ? Theme.AccentHi : Theme.Ink,
-                    Font = new Font("Segoe UI", 9.1f, isPaste ? FontStyle.Bold : FontStyle.Regular),
-                    Location = new Point(46, 14),
-                    AutoSize = true,
-                    BackColor = Color.Transparent
+                    Foreground = isPaste ? Palette.AccentHi : Palette.Ink,
+                    FontWeight = isPaste ? FontWeights.Bold : FontWeights.SemiBold,
+                    FontSize = 12.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 };
+                Grid.SetColumn(lblName, 1);
 
-                Label lblCoord = new Label
+                TextBlock lblCoord = new TextBlock
                 {
                     Text = pt.Set ? string.Format("({0}, {1})", pt.X, pt.Y) : "Chưa đặt",
-                    ForeColor = pt.Set ? Theme.AccentHi : Theme.Muted,
-                    Font = new Font("Consolas", 9.1f, pt.Set ? FontStyle.Bold : FontStyle.Regular),
-                    Location = new Point(256, 15),
-                    AutoSize = true,
-                    BackColor = Color.Transparent
+                    Foreground = pt.Set ? Palette.UnusedFg : Palette.Muted,
+                    FontFamily = new FontFamily("Consolas"),
+                    FontWeight = pt.Set ? FontWeights.Bold : FontWeights.Normal,
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(10, 0, 12, 0)
                 };
+                Grid.SetColumn(lblCoord, 2);
 
-                SmoothButton btnPick = new SmoothButton("Lấy (3s)", SmoothButton.Kind.Secondary, 8)
+                Button btnPick = new Button
                 {
-                    Size = new Size(84, 30),
-                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                    Location = new Point(row.Width - 94, 9)
+                    Content = "Lấy (3s)",
+                    Style = (Style)Application.Current.Resources["SecondaryBtn"],
+                    Padding = new Thickness(10, 4, 10, 4),
+                    FontSize = 11.5
                 };
                 btnPick.Click += async (s, e) => await CaptureWithCountdownAsync(idx, btnPick);
+                Grid.SetColumn(btnPick, 3);
 
-                row.Controls.AddRange(new Control[] { badge, lblName, lblCoord, btnPick });
-                pointsPanel.Controls.Add(row);
+                g.Children.Add(badge);
+                g.Children.Add(lblName);
+                g.Children.Add(lblCoord);
+                g.Children.Add(btnPick);
+                card.Child = g;
+                pointsStack.Children.Add(card);
             }
-            pointsPanel.ResumeLayout();
-            ResizePointCards();
         }
 
-        private async Task CaptureWithCountdownAsync(int idx, SmoothButton btn)
+        private async Task CaptureWithCountdownAsync(int idx, Button btn)
         {
-            btn.Enabled = false;
+            btn.IsEnabled = false;
             for (int sec = 3; sec >= 1; sec--)
             {
-                btn.Text = string.Format("Rê ({0}s)...", sec);
+                btn.Content = string.Format("Rê ({0}s)...", sec);
                 await Task.Delay(1000);
             }
             CapturePointNow(idx);
-            btn.Enabled = true;
+            btn.IsEnabled = true;
         }
 
         private void CapturePointNow(int idx)
@@ -1531,18 +1630,19 @@ namespace CodeLoaderWWM
             cfg.Points[idx].Set = true;
             SaveConfig();
             RebuildPointCards();
-            Log(string.Format("Đã lưu Điểm {0}: ({1}, {2})", idx + 1, p.X, p.Y));
+            string msg = string.Format("Đã lưu Điểm {0}: ({1}, {2})", idx + 1, p.X, p.Y);
+            Log(msg);
+            ShowToast("✓ " + msg);
         }
 
         private void SetupHotkeys()
         {
-            hotkeyTimer = new System.Windows.Forms.Timer { Interval = 30 };
+            hotkeyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
             hotkeyTimer.Tick += (s, e) =>
             {
                 for (int i = 0; i < cfg.PointCount; i++)
                 {
-                    int vk = Native.VK_F1 + i;
-                    if (KeyJustPressed(vk)) CapturePointNow(i);
+                    if (KeyJustPressed(Native.VK_F1 + i)) CapturePointNow(i);
                 }
                 if (KeyJustPressed(Native.VK_F8) || KeyJustPressed(Native.VK_HOME))
                 {
@@ -1565,26 +1665,25 @@ namespace CodeLoaderWWM
             return down && !wasDown;
         }
 
+        private void SetFilter(string mode)
+        {
+            filterMode = mode;
+            RefreshCodeList();
+        }
+
         private List<CodeEntry> GetAllEntriesCombined()
         {
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             List<CodeEntry> list = new List<CodeEntry>();
-
             foreach (string c in cfg.ManualCodes)
             {
                 string t = (c ?? "").Trim();
-                if (t.Length > 0 && seen.Add(t))
-                {
-                    list.Add(new CodeEntry { Code = t, IsManual = true });
-                }
+                if (t.Length > 0 && seen.Add(t)) list.Add(new CodeEntry { Code = t, IsManual = true });
             }
             foreach (CodeEntry e in apiEntries)
             {
                 string t = (e.Code ?? "").Trim();
-                if (t.Length > 0 && seen.Add(t))
-                {
-                    list.Add(e);
-                }
+                if (t.Length > 0 && seen.Add(t)) list.Add(e);
             }
             return list;
         }
@@ -1592,32 +1691,11 @@ namespace CodeLoaderWWM
         private List<CodeEntry> SortEntries(List<CodeEntry> input, DateTime nowUtc)
         {
             if (sortMode == 0)
-            {
-                // Mới nhất: Manual first, then AddedAtUtc descending
-                return input
-                    .OrderByDescending(e => e.IsManual ? 1 : 0)
-                    .ThenByDescending(e => e.AddedAtUtc ?? DateTime.MinValue)
-                    .ThenBy(e => e.Code, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-            }
+                return input.OrderByDescending(e => e.IsManual ? 1 : 0).ThenByDescending(e => e.AddedAtUtc ?? DateTime.MinValue).ThenBy(e => e.Code, StringComparer.OrdinalIgnoreCase).ToList();
             if (sortMode == 1)
-            {
-                // Sắp hết hạn: expiring soonest first, permanent last
-                return input
-                    .OrderBy(e => e.ExpiresAtUtc.HasValue ? (e.IsExpired(nowUtc) ? 2 : 0) : 1)
-                    .ThenBy(e => e.ExpiresAtUtc ?? DateTime.MaxValue)
-                    .ThenByDescending(e => e.AddedAtUtc ?? DateTime.MinValue)
-                    .ToList();
-            }
+                return input.OrderBy(e => e.ExpiresAtUtc.HasValue ? (e.IsExpired(nowUtc) ? 2 : 0) : 1).ThenBy(e => e.ExpiresAtUtc ?? DateTime.MaxValue).ThenByDescending(e => e.AddedAtUtc ?? DateTime.MinValue).ToList();
             if (sortMode == 2)
-            {
-                // Chưa dùng trước
-                return input
-                    .OrderBy(e => usedSet.Contains(e.Code) ? 1 : 0)
-                    .ThenByDescending(e => e.AddedAtUtc ?? DateTime.MinValue)
-                    .ToList();
-            }
-            // A -> Z
+                return input.OrderBy(e => usedSet.Contains(e.Code) ? 1 : 0).ThenByDescending(e => e.AddedAtUtc ?? DateTime.MinValue).ToList();
             return input.OrderBy(e => e.Code, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
@@ -1634,10 +1712,12 @@ namespace CodeLoaderWWM
             lblStatSoon.Text = soonCount.ToString();
             lblStatUsed.Text = usedCount.ToString();
 
-            btnTabAll.Active = filterMode == "all"; btnTabAll.Invalidate();
-            btnTabUnused.Active = filterMode == "unused"; btnTabUnused.Invalidate();
-            btnTabSoon.Active = filterMode == "soon"; btnTabSoon.Invalidate();
-            btnTabUsed.Active = filterMode == "used"; btnTabUsed.Invalidate();
+            Style primaryStyle = (Style)Application.Current.Resources["PrimaryBtn"];
+            Style secondaryStyle = (Style)Application.Current.Resources["SecondaryBtn"];
+            btnTabAll.Style = filterMode == "all" ? primaryStyle : secondaryStyle;
+            btnTabUnused.Style = filterMode == "unused" ? primaryStyle : secondaryStyle;
+            btnTabSoon.Style = filterMode == "soon" ? primaryStyle : secondaryStyle;
+            btnTabUsed.Style = filterMode == "used" ? primaryStyle : secondaryStyle;
 
             string q = (txtSearch != null ? txtSearch.Text : "").Trim().ToLowerInvariant();
             List<CodeEntry> filtered = all.Where(e =>
@@ -1648,185 +1728,93 @@ namespace CodeLoaderWWM
                 if (filterMode == "soon" && (!e.IsExpiringSoon(nowUtc) || isUsed)) return false;
                 if (q.Length > 0)
                 {
-                    bool hitCode = e.Code.ToLowerInvariant().Contains(q);
-                    bool hitSrc = e.FormatSource().ToLowerInvariant().Contains(q);
-                    if (!hitCode && !hitSrc) return false;
+                    if (!e.Code.ToLowerInvariant().Contains(q) && !e.FormatSource().ToLowerInvariant().Contains(q))
+                        return false;
                 }
                 return true;
             }).ToList();
 
             List<CodeEntry> sorted = SortEntries(filtered, nowUtc);
-
-            string selectedCode = null;
-            CodeEntry prevSel = lstCodes.SelectedItem as CodeEntry;
-            if (prevSel != null) selectedCode = prevSel.Code;
-
-            lstCodes.BeginUpdate();
-            lstCodes.Items.Clear();
-            int restoreIdx = -1;
-            for (int i = 0; i < sorted.Count; i++)
+            visibleRows.Clear();
+            foreach (CodeEntry e in sorted)
             {
-                lstCodes.Items.Add(sorted[i]);
-                if (selectedCode != null && string.Equals(sorted[i].Code, selectedCode, StringComparison.OrdinalIgnoreCase))
-                    restoreIdx = i;
-            }
-            if (restoreIdx >= 0) lstCodes.SelectedIndex = restoreIdx;
-            lstCodes.EndUpdate();
-        }
+                bool isUsed = usedSet.Contains(e.Code);
+                bool isNew = !isUsed && e.IsNew(nowUtc, latestApiDateUtc);
+                int urgency;
+                string expText = e.FormatExpiry(nowUtc, out urgency);
 
-        private void DrawCodeItem(object sender, DrawItemEventArgs e)
-        {
-            if (e.Index < 0 || e.Index >= lstCodes.Items.Count) return;
-            CodeEntry entry = lstCodes.Items[e.Index] as CodeEntry;
-            if (entry == null) return;
-
-            DateTime nowUtc = DateTime.UtcNow;
-            bool isUsed = usedSet.Contains(entry.Code);
-            bool selected = (e.State & DrawItemState.Selected) != 0;
-            bool isNew = !isUsed && entry.IsNew(nowUtc, latestApiDateUtc);
-
-            int urgency;
-            string expText = entry.FormatExpiry(nowUtc, out urgency);
-            Color expBg, expFg, expBorder;
-            if (urgency == 3) { expBg = Theme.UrgentBg; expFg = Theme.UrgentFg; expBorder = Theme.UrgentFg; }
-            else if (urgency == 2) { expBg = Theme.WarnBg; expFg = Theme.WarnFg; expBorder = Color.FromArgb(160, 251, 191, 36); }
-            else if (urgency == 0) { expBg = Theme.PermBg; expFg = Theme.PermFg; expBorder = Color.FromArgb(130, 167, 139, 250); }
-            else if (urgency == 4) { expBg = Theme.TagBg; expFg = Theme.Dim; expBorder = Theme.Border; }
-            else { expBg = Theme.AccentBg; expFg = Theme.AccentHi; expBorder = Theme.Accent; }
-
-            if (isUsed)
-            {
-                expBg = Color.FromArgb(20, 28, 36);
-                expFg = Theme.Dim;
-                expBorder = Theme.Border;
-            }
-
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (SolidBrush clear = new SolidBrush(Theme.Deep))
-                e.Graphics.FillRectangle(clear, e.Bounds);
-
-            Rectangle r = new Rectangle(e.Bounds.X + 2, e.Bounds.Y + 2, e.Bounds.Width - 4, e.Bounds.Height - 4);
-            Color rowBg = selected
-                ? Color.FromArgb(20, 56, 48)
-                : (e.Index % 2 == 0 ? Color.FromArgb(17, 24, 32) : Color.FromArgb(21, 29, 39));
-
-            using (GraphicsPath gp = Theme.RoundedRect(r, 7))
-            using (SolidBrush bg = new SolidBrush(rowBg))
-            {
-                e.Graphics.FillPath(bg, gp);
-                if (selected)
+                Brush expBg, expFg, expBd, stripe = Palette.Transparent;
+                if (isUsed)
                 {
-                    using (Pen selPen = new Pen(Theme.AccentHi, 1.2f))
-                        e.Graphics.DrawPath(selPen, gp);
+                    expBg = Palette.UsedBg; expFg = Palette.Dim; expBd = Palette.UsedBd;
                 }
-                else if (urgency >= 2 && !isUsed)
+                else if (urgency == 3)
                 {
-                    // Subtle left accent stripe for expiring-soon items
-                    using (SolidBrush stripe = new SolidBrush(urgency == 3 ? Theme.UrgentFg : Theme.WarnFg))
-                        e.Graphics.FillRectangle(stripe, r.Left + 1, r.Top + 6, 3, r.Height - 12);
+                    expBg = Palette.UrgentBg; expFg = Palette.UrgentFg; expBd = Palette.UrgentBd; stripe = Palette.UrgentFg;
                 }
-            }
-
-            string srcText = entry.FormatSource();
-            string addedStr = entry.AddedAtUtc.HasValue ? entry.AddedAtUtc.Value.ToLocalTime().ToString("dd/MM/yy") : "—";
-            string statusText = isUsed ? "✓ Đã dùng" : "• Chưa dùng";
-
-            if (isWideListMode)
-            {
-                // Full 5-column responsive table layout (fills wide/maximized window cleanly!)
-                int w = r.Width - 12;
-                int cCode = (int)(w * 0.29);
-                int cSrc = (int)(w * 0.22);
-                int cAdded = (int)(w * 0.13);
-                int cExp = (int)(w * 0.20);
-                int cStatus = w - cCode - cSrc - cAdded - cExp;
-
-                int x = r.Left + 10;
-                // Col 1: Code
-                TextRenderer.DrawText(e.Graphics, entry.Code, isUsed ? fCodeStrike : fCodeBold, new Rectangle(x, r.Top, cCode - 6, r.Height), isUsed ? Theme.Dim : Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-                x += cCode;
-
-                // Col 2: NEW badge + Source pill
-                int badgeX = x;
-                if (isNew)
+                else if (urgency == 2)
                 {
-                    Theme.DrawPill(e.Graphics, new Rectangle(badgeX, r.Top + (r.Height - 20) / 2, 42, 20), "MỚI", fBadge, Theme.NewBg, Theme.NewFg, Theme.NewFg);
-                    badgeX += 48;
+                    expBg = Palette.WarnBg; expFg = Palette.WarnFg; expBd = Palette.WarnBd; stripe = Palette.WarnFg;
                 }
-                int srcW = Math.Max(40, Math.Min(110, x + cSrc - badgeX - 6));
-                Theme.DrawPill(e.Graphics, new Rectangle(badgeX, r.Top + (r.Height - 20) / 2, srcW, 20), srcText, fBadge, Theme.TagBg, isUsed ? Theme.Dim : Theme.TagFg, Theme.Border);
-                x += cSrc;
-
-                // Col 3: Added Date
-                TextRenderer.DrawText(e.Graphics, addedStr, fMeta, new Rectangle(x, r.Top, cAdded - 4, r.Height), isUsed ? Theme.Dim : Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine);
-                x += cAdded;
-
-                // Col 4: Expiry Pill
-                int expW = Math.Min(108, Math.Max(74, cExp - 8));
-                Theme.DrawPill(e.Graphics, new Rectangle(x, r.Top + (r.Height - 22) / 2, expW, 22), expText, fBadge, expBg, expFg, expBorder);
-                x += cExp;
-
-                // Col 5: Status Pill right-aligned
-                int stW = Math.Min(92, Math.Max(72, cStatus - 4));
-                Rectangle stRect = new Rectangle(r.Right - stW - 8, r.Top + (r.Height - 22) / 2, stW, 22);
-                Theme.DrawPill(e.Graphics, stRect, statusText, fBadge, isUsed ? Theme.TagBg : Theme.AccentBg, isUsed ? Theme.Dim : Theme.AccentHi, isUsed ? Theme.Border : Theme.Accent);
-            }
-            else
-            {
-                // Compact 2-line rich card layout for normal window widths
-                int topY = r.Top + 4;
-                int botY = r.Top + 26;
-
-                // Top-Right: Status badge + Expiry badge
-                int stW = 82;
-                int expW = 84;
-                Rectangle stRect = new Rectangle(r.Right - stW - 8, topY + 1, stW, 20);
-                Rectangle expRect = new Rectangle(stRect.Left - expW - 6, topY + 1, expW, 20);
-
-                Theme.DrawPill(e.Graphics, stRect, statusText, fBadge, isUsed ? Theme.TagBg : Theme.AccentBg, isUsed ? Theme.Dim : Theme.AccentHi, isUsed ? Theme.Border : Theme.Accent);
-                Theme.DrawPill(e.Graphics, expRect, expText, fBadge, expBg, expFg, expBorder);
-
-                // Top-Left: Code + optional MỚI badge
-                int leftX = r.Left + 10;
-                int availLeft = Math.Max(60, expRect.Left - leftX - 6);
-                if (isNew && availLeft > 120)
+                else if (urgency == 0)
                 {
-                    Size codeSz = TextRenderer.MeasureText(e.Graphics, entry.Code, fCodeBold);
-                    int drawW = Math.Min(codeSz.Width, availLeft - 46);
-                    TextRenderer.DrawText(e.Graphics, entry.Code, fCodeBold, new Rectangle(leftX, topY, drawW, 22), Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-                    Theme.DrawPill(e.Graphics, new Rectangle(leftX + drawW + 4, topY + 2, 38, 18), "MỚI", fBadge, Theme.NewBg, Theme.NewFg, Theme.NewFg);
+                    expBg = Palette.PermBg; expFg = Palette.PermFg; expBd = Palette.PermBd;
+                }
+                else if (urgency == 4)
+                {
+                    expBg = Palette.UsedBg; expFg = Palette.Dim; expBd = Palette.UsedBd;
                 }
                 else
                 {
-                    TextRenderer.DrawText(e.Graphics, entry.Code, isUsed ? fCodeStrike : fCodeBold, new Rectangle(leftX, topY, availLeft, 22), isUsed ? Theme.Dim : Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                    expBg = Palette.UnusedBg; expFg = Palette.UnusedFg; expBd = Palette.UnusedBd;
                 }
 
-                // Bottom line: Source + Added date
-                string metaLine = entry.AddedAtUtc.HasValue
-                    ? string.Format("Nguồn: {0}  ·  Thêm: {1}", srcText, addedStr)
-                    : string.Format("Nguồn: {0}", srcText);
-                TextRenderer.DrawText(e.Graphics, metaLine, fMeta, new Rectangle(leftX, botY, r.Width - 20, 18), isUsed ? Theme.Dim : Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                string src = e.FormatSource();
+                string added = e.AddedAtUtc.HasValue ? e.AddedAtUtc.Value.ToLocalTime().ToString("dd/MM/yy") : "—";
+
+                visibleRows.Add(new CodeRowVm
+                {
+                    Entry = e,
+                    Code = e.Code,
+                    Source = src,
+                    AddedText = added,
+                    MetaLine = e.AddedAtUtc.HasValue ? string.Format("Nguồn: {0}  ·  Thêm: {1}", src, added) : string.Format("Nguồn: {0}", src),
+                    ExpiryText = expText,
+                    StatusText = isUsed ? "✓ Đã dùng" : "• Chưa dùng",
+                    IsUsed = isUsed,
+                    IsNew = isNew,
+                    CodeBrush = isUsed ? Palette.Dim : Palette.Ink,
+                    MetaBrush = isUsed ? Palette.Dim : Palette.Muted,
+                    StripeBrush = stripe,
+                    ExpiryBg = expBg,
+                    ExpiryFg = expFg,
+                    ExpiryBorder = expBd,
+                    StatusBg = isUsed ? Palette.UsedBg : Palette.UnusedBg,
+                    StatusFg = isUsed ? Palette.Dim : Palette.UnusedFg,
+                    StatusBorder = isUsed ? Palette.UsedBd : Palette.UnusedBd
+                });
             }
         }
 
         private void CopySelectedCode()
         {
-            CodeEntry entry = lstCodes.SelectedItem as CodeEntry;
-            if (entry == null) return;
+            CodeRowVm vm = lstCodes.SelectedItem as CodeRowVm;
+            if (vm == null) return;
             try
             {
-                Clipboard.SetText(entry.Code);
-                Log(string.Format("Đã copy vào Clipboard: {0}", entry.Code));
+                Clipboard.SetText(vm.Code);
+                Log(string.Format("Đã copy vào Clipboard: {0}", vm.Code));
+                ShowToast(string.Format("✓ Đã copy {0}", vm.Code));
             }
             catch { }
         }
 
         private void ToggleSelectedCode()
         {
-            CodeEntry entry = lstCodes.SelectedItem as CodeEntry;
-            if (entry == null) return;
-            if (usedSet.Contains(entry.Code)) usedSet.Remove(entry.Code);
-            else usedSet.Add(entry.Code);
+            CodeRowVm vm = lstCodes.SelectedItem as CodeRowVm;
+            if (vm == null) return;
+            if (usedSet.Contains(vm.Code)) usedSet.Remove(vm.Code);
+            else usedSet.Add(vm.Code);
             SaveConfig();
             RefreshCodeList();
         }
@@ -1890,6 +1878,8 @@ namespace CodeLoaderWWM
         private async Task SyncApiAsync(bool verbose)
         {
             lblStatusPill.Text = "Đang tải...";
+            lblStatusPill.Foreground = Palette.AccentHi;
+            statusDot.Fill = Palette.AccentHi;
             try
             {
                 string body = await Task.Run(() =>
@@ -1900,81 +1890,159 @@ namespace CodeLoaderWWM
                         return wc.DownloadString(API_URL);
                     }
                 });
-
                 ParseApiJson(body);
                 try { File.WriteAllText(cachePath, body, Encoding.UTF8); } catch { }
                 RefreshCodeList();
-                Log(string.Format("Đã đồng bộ {0} code còn hạn từ Live API.", apiEntries.Count));
+                string msg = string.Format("Đã đồng bộ {0} code còn hạn từ Live API.", apiEntries.Count);
+                Log(msg);
+                if (verbose) ShowToast("✓ " + msg);
             }
             catch (Exception ex)
             {
                 RefreshCodeList();
                 Log(string.Format("Lỗi tải Live API: {0}", ex.Message));
-                if (verbose) MessageBox.Show(string.Format("Không tải được API:\n{0}", ex.Message), "Lỗi Live API", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (verbose) MessageBox.Show(string.Format("Không tải được API:\n{0}", ex.Message), "Lỗi Live API", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally
             {
-                if (!isRunning) lblStatusPill.Text = "Sẵn sàng";
+                if (!isRunning)
+                {
+                    lblStatusPill.Text = "Sẵn sàng";
+                    lblStatusPill.Foreground = Palette.UnusedFg;
+                    statusDot.Fill = Palette.UnusedFg;
+                }
             }
         }
 
         private void ImportTxt()
         {
-            using (OpenFileDialog ofd = new OpenFileDialog { Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*" })
+            OpenFileDialog ofd = new OpenFileDialog { Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*" };
+            if (ofd.ShowDialog(this) != true) return;
+            List<string> lines = File.ReadAllLines(ofd.FileName, Encoding.UTF8)
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0 && !l.StartsWith("#"))
+                .ToList();
+            cfg.ManualCodes.AddRange(lines);
+            SaveConfig();
+            RefreshCodeList();
+            string msg = string.Format("Đã nạp {0} mã từ {1}.", lines.Count, System.IO.Path.GetFileName(ofd.FileName));
+            Log(msg);
+            ShowToast("✓ " + msg);
+        }
+
+        private void ExportTxt()
+        {
+            List<string> unused = GetAllEntriesCombined().Where(e => !usedSet.Contains(e.Code)).Select(e => e.Code).ToList();
+            SaveFileDialog sfd = new SaveFileDialog { FileName = "codes_unused.txt", Filter = "Text files (*.txt)|*.txt" };
+            if (sfd.ShowDialog(this) != true) return;
+            File.WriteAllLines(sfd.FileName, unused, Encoding.UTF8);
+            string msg = string.Format("Đã lưu {0} mã chưa dùng ra {1}.", unused.Count, System.IO.Path.GetFileName(sfd.FileName));
+            Log(msg);
+            ShowToast("✓ " + msg);
+        }
+
+        private void PromptManualCodes()
+        {
+            Window dlg = new Window
             {
-                if (ofd.ShowDialog() != DialogResult.OK) return;
-                List<string> lines = File.ReadAllLines(ofd.FileName, Encoding.UTF8)
+                Title = "Dán thêm danh sách mã (mỗi dòng 1 mã)",
+                Width = 440,
+                Height = 350,
+                Owner = this,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = Palette.Bg,
+                Foreground = Palette.Ink,
+                ResizeMode = ResizeMode.NoResize
+            };
+            dlg.SourceInitialized += (s, e) => Native.EnableDarkTitleBar(dlg);
+
+            Grid g = new Grid { Margin = new Thickness(14) };
+            g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            Border boxWrap = new Border { Background = Palette.Deep, BorderBrush = Palette.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8) };
+            TextBox box = new TextBox
+            {
+                AcceptsReturn = true,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = Brushes.Transparent,
+                Foreground = Palette.Ink,
+                CaretBrush = Palette.AccentHi,
+                BorderThickness = new Thickness(0),
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 13
+            };
+            boxWrap.Child = box;
+            Grid.SetRow(boxWrap, 0);
+
+            Button ok = new Button { Content = "Thêm vào danh sách", Style = (Style)Application.Current.Resources["PrimaryBtn"], Height = 38, Margin = new Thickness(0, 12, 0, 0) };
+            ok.Click += (s, e) => { dlg.DialogResult = true; dlg.Close(); };
+            Grid.SetRow(ok, 1);
+
+            g.Children.Add(boxWrap);
+            g.Children.Add(ok);
+            dlg.Content = g;
+
+            if (dlg.ShowDialog() == true)
+            {
+                List<string> lines = box.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                     .Select(l => l.Trim())
                     .Where(l => l.Length > 0 && !l.StartsWith("#"))
                     .ToList();
                 cfg.ManualCodes.AddRange(lines);
                 SaveConfig();
                 RefreshCodeList();
-                Log(string.Format("Đã nạp {0} mã từ {1}.", lines.Count, Path.GetFileName(ofd.FileName)));
+                string msg = string.Format("Đã thêm {0} mã thủ công.", lines.Count);
+                Log(msg);
+                ShowToast("✓ " + msg);
             }
         }
 
-        private void ExportTxt()
+        public void EnterHudMode()
         {
-            List<string> unused = GetAllEntriesCombined().Where(e => !usedSet.Contains(e.Code)).Select(e => e.Code).ToList();
-            using (SaveFileDialog sfd = new SaveFileDialog { FileName = "codes_unused.txt", Filter = "Text files (*.txt)|*.txt" })
-            {
-                if (sfd.ShowDialog() != DialogResult.OK) return;
-                File.WriteAllLines(sfd.FileName, unused, Encoding.UTF8);
-                Log(string.Format("Đã lưu {0} mã chưa dùng ra {1}.", unused.Count, Path.GetFileName(sfd.FileName)));
-            }
+            if (hudWin == null) hudWin = new MiniHudWindow(this);
+            hudWin.SyncState(isRunning, isRunning ? "Đang chạy Auto..." : "CodeLoader WWM · Sẵn sàng", lblProgress.Text);
+            Hide();
+            hudWin.Show();
         }
 
-        private void PromptManualCodes()
+        public void ExitHudMode()
         {
-            using (Form dlg = new Form
+            if (hudWin != null) hudWin.Hide();
+            Show();
+            Activate();
+        }
+
+        public void TriggerStartFromHud() { StartAuto(); }
+        public void TriggerStopFromHud() { StopAuto(); }
+
+        private void SetProgressFraction(double frac)
+        {
+            double clamped = Math.Max(0.0, Math.Min(1.0, frac));
+            double targetW = Math.Max(0.0, (progressTrack.ActualWidth - 2) * clamped);
+            progressFill.BeginAnimation(WidthProperty, new DoubleAnimation(targetW, TimeSpan.FromMilliseconds(220))
             {
-                Text = "Dán thêm danh sách mã (mỗi dòng 1 mã)",
-                Size = new Size(440, 340),
-                StartPosition = FormStartPosition.CenterParent,
-                BackColor = Theme.Bg,
-                ForeColor = Theme.Ink,
-                Padding = new Padding(12)
-            })
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+        }
+
+        private void SetStatusPulse(bool active)
+        {
+            if (active)
             {
-                dlg.HandleCreated += (s, e) => Native.EnableDarkTitleBar(dlg.Handle);
-                TextBox box = new TextBox { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Deep, ForeColor = Theme.Ink, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 10f) };
-                SmoothButton ok = new SmoothButton("Thêm vào danh sách", SmoothButton.Kind.Primary, 8) { Dock = DockStyle.Bottom, Height = 38 };
-                ok.Click += (s, e) => { dlg.DialogResult = DialogResult.OK; dlg.Close(); };
-                dlg.Controls.Add(box);
-                dlg.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 10, BackColor = Theme.Bg });
-                dlg.Controls.Add(ok);
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    List<string> lines = box.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(l => l.Trim())
-                        .Where(l => l.Length > 0 && !l.StartsWith("#"))
-                        .ToList();
-                    cfg.ManualCodes.AddRange(lines);
-                    SaveConfig();
-                    RefreshCodeList();
-                    Log(string.Format("Đã thêm {0} mã thủ công.", lines.Count));
-                }
+                DoubleAnimation pulse = new DoubleAnimation(1.0, 0.3, TimeSpan.FromMilliseconds(550)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
+                statusDot.BeginAnimation(OpacityProperty, pulse);
+                statusDot.Fill = Palette.AccentHi;
+                lblStatusPill.Foreground = Palette.AccentHi;
+                lblStatusPill.Text = "Đang chạy";
+            }
+            else
+            {
+                statusDot.BeginAnimation(OpacityProperty, null);
+                statusDot.Opacity = 1.0;
+                statusDot.Fill = Palette.UnusedFg;
+                lblStatusPill.Foreground = Palette.UnusedFg;
+                lblStatusPill.Text = "Sẵn sàng";
             }
         }
 
@@ -1988,14 +2056,13 @@ namespace CodeLoaderWWM
                     MessageBox.Show(
                         string.Format("Bạn chưa đặt tọa độ cho Điểm {0}!\nHãy bấm 'Lấy (3s)' hoặc bấm F{0} khi rê chuột vào game.", i + 1),
                         "Thiếu tọa độ",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning
                     );
                     return;
                 }
             }
 
-            // Respect current sort order (e.g., Sắp hết hạn runs expiring codes first!)
             DateTime nowUtc = DateTime.UtcNow;
             List<string> queue = SortEntries(GetAllEntriesCombined().Where(e => !usedSet.Contains(e.Code)).ToList(), nowUtc)
                 .Select(e => e.Code)
@@ -2003,17 +2070,15 @@ namespace CodeLoaderWWM
 
             if (queue.Count == 0)
             {
-                MessageBox.Show("Không còn mã nào chưa dùng! Hãy đồng bộ API hoặc bấm 'Đặt lại'.", "Hết mã", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Không còn mã nào chưa dùng! Hãy đồng bộ API hoặc bấm 'Đặt lại'.", "Hết mã", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
             isRunning = true;
-            btnStart.Enabled = false;
-            btnStop.Enabled = true;
-            lblStatusPill.Text = "Đang chạy";
-            pulseTimer.Start();
-            progressBar.Running = true;
-            progressBar.Progress = 0f;
+            btnStart.IsEnabled = false;
+            btnStop.IsEnabled = true;
+            SetStatusPulse(true);
+            SetProgressFraction(0);
 
             runCts = new CancellationTokenSource();
             CancellationToken token = runCts.Token;
@@ -2027,6 +2092,8 @@ namespace CodeLoaderWWM
                     string code = queue[qIdx];
                     Clipboard.SetText(code);
                     lblProgress.Text = string.Format("Đang nhập ({0}/{1}): {2}", qIdx + 1, queue.Count, code);
+                    if (hudWin != null && hudWin.IsVisible)
+                        hudWin.SyncState(true, string.Format("Đang nhập {0}/{1}", qIdx + 1, queue.Count), code);
 
                     for (int pIdx = 0; pIdx < cfg.PointCount; pIdx++)
                     {
@@ -2036,7 +2103,6 @@ namespace CodeLoaderWWM
 
                         PointCfg pt = cfg.Points[pIdx];
                         int stepNum = pIdx + 1;
-
                         await Task.Run(() => Native.ClickAt(pt.X, pt.Y), token);
 
                         if (stepNum == cfg.PasteStep)
@@ -2059,8 +2125,9 @@ namespace CodeLoaderWWM
                     activeRunPoint = -1;
                     usedSet.Add(code);
                     SaveConfig();
-                    progressBar.Progress = (float)(qIdx + 1) / queue.Count;
-                    int pct = (int)Math.Round((qIdx + 1) * 100.0 / queue.Count);
+                    double frac = (double)(qIdx + 1) / queue.Count;
+                    SetProgressFraction(frac);
+                    int pct = (int)Math.Round(frac * 100.0);
                     lblProgress.Text = string.Format("Đã nhập {0}/{1} ({2}%) · {3}", qIdx + 1, queue.Count, pct, code);
                     Log(string.Format("✓ [{0}/{1}] Đã gửi: {2}", qIdx + 1, queue.Count, code));
                     RefreshCodeList();
@@ -2070,10 +2137,12 @@ namespace CodeLoaderWWM
                 }
 
                 Log("Hoàn thành toàn bộ danh sách mã!");
+                ShowToast("✓ Đã nhập xong toàn bộ mã!");
             }
             catch (OperationCanceledException)
             {
                 Log("⏹ Đã dừng khẩn cấp.");
+                ShowToast("⏹ Đã dừng Auto");
             }
             catch (Exception ex)
             {
@@ -2084,12 +2153,11 @@ namespace CodeLoaderWWM
                 isRunning = false;
                 activeRunPoint = -1;
                 RebuildPointCards();
-                btnStart.Enabled = true;
-                btnStop.Enabled = false;
-                pulseTimer.Stop();
-                progressBar.Running = false;
-                lblStatusPill.Text = "Sẵn sàng";
-                statusDot.Invalidate();
+                btnStart.IsEnabled = true;
+                btnStop.IsEnabled = false;
+                SetStatusPulse(false);
+                if (hudWin != null && hudWin.IsVisible)
+                    hudWin.SyncState(false, "CodeLoader WWM · Sẵn sàng", lblProgress.Text);
             }
         }
 
@@ -2136,24 +2204,24 @@ namespace CodeLoaderWWM
 
                 if (!string.IsNullOrEmpty(tag) && CompareVersions(tag, APP_VERSION) > 0)
                 {
-                    DialogResult ans = MessageBox.Show(
+                    MessageBoxResult ans = MessageBox.Show(
                         string.Format("Đã có phiên bản mới: {0} (hiện tại v{1})\n\n{2}\n\nMở trình duyệt để tải bản mới ngay?", tag, APP_VERSION, notes),
                         "Cập nhật CodeLoader WWM",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Information
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Information
                     );
-                    if (ans == DialogResult.Yes && !string.IsNullOrEmpty(downloadUrl))
+                    if (ans == MessageBoxResult.Yes && !string.IsNullOrEmpty(downloadUrl))
                         Process.Start(new ProcessStartInfo(downloadUrl) { UseShellExecute = true });
                 }
                 else if (!silent)
                 {
-                    MessageBox.Show(string.Format("Bạn đang dùng phiên bản mới nhất (v{0})!", APP_VERSION), "Đã mới nhất", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    ShowToast(string.Format("✓ Đang dùng bản mới nhất (v{0})", APP_VERSION));
                 }
             }
             catch (Exception ex)
             {
                 if (!silent)
-                    MessageBox.Show(string.Format("Không kiểm tra được cập nhật:\n{0}", ex.Message), "Cập nhật", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(string.Format("Không kiểm tra được cập nhật:\n{0}", ex.Message), "Cập nhật", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -2175,32 +2243,36 @@ namespace CodeLoaderWWM
         {
             if (txtLog == null) return;
             txtLog.AppendText(string.Format("[{0:HH:mm:ss}] {1}{2}", DateTime.Now, msg, Environment.NewLine));
+            txtLog.ScrollToEnd();
         }
+    }
 
-        protected override void Dispose(bool disposing)
+    public class CodeLoaderApp : Application
+    {
+        public static void LoadThemeResources(Application app)
         {
-            if (disposing)
+            using (Stream st = Assembly.GetExecutingAssembly().GetManifestResourceStream("ui.xaml"))
             {
-                fCodeBold.Dispose();
-                fCodeStrike.Dispose();
-                fMeta.Dispose();
-                fBadge.Dispose();
-                fColHeader.Dispose();
+                if (st != null)
+                {
+                    ResourceDictionary dict = (ResourceDictionary)XamlReader.Load(st);
+                    app.Resources.MergedDictionaries.Add(dict);
+                }
             }
-            base.Dispose(disposing);
         }
 
         [STAThread]
         public static void Main()
         {
-            Native.SetProcessDPIAware();
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.ThreadException += (s, e) =>
+            CodeLoaderApp app = new CodeLoaderApp();
+            app.DispatcherUnhandledException += (s, e) =>
             {
-                MessageBox.Show(e.Exception.ToString(), "CodeLoader WWM Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(e.Exception.ToString(), "CodeLoader WWM Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                e.Handled = true;
             };
-            Application.Run(new MainForm());
+            LoadThemeResources(app);
+            MainWindow win = new MainWindow();
+            app.Run(win);
         }
     }
 }
